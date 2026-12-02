@@ -15,6 +15,20 @@ else
 CONFIGURE_ARGS=--prefix=$(abs_builddir)/../i/QD/ --host=$(host) --disable-shared $(QD_FMA_ARG)
 endif
 
+# MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-dd-omp-simd: keep the FP-contraction
+# pin when CXXFLAGS/CFLAGS are overridden on the make command line.
+#
+# The pin reaches QD through its configure (QD_FLAGS_ENV, above the configure rule). But a
+# top-level "make CXXFLAGS=..." is passed down to every sub-make through MAKEFLAGS, and it
+# overrides the CXXFLAGS that QD's own Makefile was configured with -- so libqd.a was then
+# compiled WITHOUT the pin, and on a toolchain that targets FMA by default its out-of-line
+# dd/qd routines were contracted. When (and only when) the variables come from the command
+# line, QD's make receives them with $(FPCONTRACT_FLAG) appended, so the user's flags still
+# reach QD and the pin survives. In every other case QD_SUBMAKE_FLAGS is empty, so a normal
+# build invokes QD's make exactly as before. $(origin) is GNU make, which the bundled
+# SPOOLES build already requires.
+QD_SUBMAKE_FLAGS = $(if $(and $(FPCONTRACT_FLAG),$(filter command line,$(origin CXXFLAGS))),"CXXFLAGS=$(CXXFLAGS) $(FPCONTRACT_FLAG)") $(if $(and $(FPCONTRACT_FLAG),$(filter command line,$(origin CFLAGS))),"CFLAGS=$(CFLAGS) $(FPCONTRACT_FLAG)")
+
 EXTRACT_STAMP=.qd_extract_done
 PATCH_STAMP=.qd_patch_done
 CONFIGURE_STAMP=.qd_configure_done
@@ -87,7 +101,7 @@ work/$(CONFIGURE_STAMP): work/$(PATCH_STAMP) Makefile
 	touch $(abs_builddir)/work/$(CONFIGURE_STAMP)
 
 work/$(BUILD_STAMP): work/$(CONFIGURE_STAMP)
-	cd $(abs_builddir)/work/internal/qd-$(QDVERSION) ; ${MAKE}
+	cd $(abs_builddir)/work/internal/qd-$(QDVERSION) ; $(MAKE) $(QD_SUBMAKE_FLAGS)
 	touch $(abs_builddir)/work/$(BUILD_STAMP)
 
 work/$(CHECK_STAMP): work/$(BUILD_STAMP)
@@ -95,7 +109,7 @@ work/$(CHECK_STAMP): work/$(BUILD_STAMP)
 	touch $(abs_builddir)/work/$(CHECK_STAMP)
 
 work/$(INSTALL_INTERNAL_STAMP): work/$(CHECK_STAMP)
-	cd $(abs_builddir)/work/internal/qd-$(QDVERSION) ; ${MAKE} install
+	cd $(abs_builddir)/work/internal/qd-$(QDVERSION) ; $(MAKE) $(QD_SUBMAKE_FLAGS) install
 	touch $(abs_builddir)/work/$(INSTALL_INTERNAL_STAMP)
 
 extract: work/$(EXTRACT_STAMP)

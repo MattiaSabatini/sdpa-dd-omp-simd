@@ -282,10 +282,22 @@ dnl difference between a pinned and an unpinned libqd is the contraction flag it
 dnl QD_FLAGS_ENV is EMPTY when nothing is pinned, which leaves the sub-configure environment
 dnl exactly as it was (autoconf then supplies "-g -O2" itself).
 QD_DEFAULT_FLAGS="-g -O2"
-if test x"$FPCONTRACT_FLAG" = x; then
+dnl MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-dd-omp-simd: target-selection
+dnl flags (-m..., e.g. -mfma or -march=...) given in CXXFLAGS are also handed to QD. Without
+dnl this, "--enable-qd-fma=gnu CXXFLAGS=-mfma" built libqd.a WITHOUT -mfma, so its out-of-line
+dnl routines called libm's fma() (about 100 call sites) instead of the instruction. Only
+dnl target flags are forwarded, never optimisation or contraction flags, and when CXXFLAGS has
+dnl none -- the default build -- QD_FLAGS_ENV is exactly what it was before this change.
+QD_TARGET_FLAGS=""
+for qd_flag in $CXXFLAGS; do
+  case "$qd_flag" in
+    -m*) QD_TARGET_FLAGS="$QD_TARGET_FLAGS $qd_flag" ;;
+  esac
+done
+if test x"$FPCONTRACT_FLAG$QD_TARGET_FLAGS" = x; then
   QD_FLAGS_ENV=""
 else
-  QD_FLAGS_ENV="\"CFLAGS=$QD_DEFAULT_FLAGS $FPCONTRACT_FLAG\" \"CXXFLAGS=$QD_DEFAULT_FLAGS $FPCONTRACT_FLAG\""
+  QD_FLAGS_ENV="\"CFLAGS=$QD_DEFAULT_FLAGS$QD_TARGET_FLAGS $FPCONTRACT_FLAG\" \"CXXFLAGS=$QD_DEFAULT_FLAGS$QD_TARGET_FLAGS $FPCONTRACT_FLAG\""
 fi
 AC_SUBST([QD_FLAGS_ENV])
 

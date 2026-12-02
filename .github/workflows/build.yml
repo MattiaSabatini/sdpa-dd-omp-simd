@@ -255,6 +255,43 @@ jobs:
             -o kernel_form_invariant tests/kernel_form_invariant.cpp \
             mplapack/sdpa_dd-*.o -L external/i/QD/lib -lqd -lm
           OMP_NUM_THREADS=4 ./kernel_form_invariant
+      # MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-dd-omp-simd: new step.
+      # "make CXXFLAGS=..." replaces configure's CXXFLAGS, and with them the -ffp-contract=off
+      # pin. GCC 15 on Ubuntu targets x86-64-v3 (FMA) by default, so a build made that way
+      # had 389 fused instructions in sdpa_newton.o and solved truss5 differently (Cholesky
+      # failure at iteration 42). The pin is now carried in sdpa_dd_CXXFLAGS and forwarded to
+      # the QD sub-build on a command-line override. This step makes such an override build
+      # and requires (1) no fused multiply-add in the dd_real code and (2) a final-state
+      # digest identical to the default build's. A control proves the FMA count can see FMA.
+      - name: the FP-contraction pin survives a make-time CXXFLAGS override
+        if: matrix.openmp == 'yes'
+        run: |
+          set -euo pipefail
+          xz -dkf SDPLIB/data/truss5.dat-s.xz
+          digest() {
+            SDPA_STATE_DIGEST=1 OMP_NUM_THREADS=2 "$1" -ds SDPLIB/data/truss5.dat-s -o "$2" -p param.sdpa >/dev/null 2>&1 || true
+            sed -n 's/^stateDigest  = \([0-9a-f]*\).*/\1/p' "$2"
+          }
+          ref=$(digest ./sdpa_dd ref_default.out)
+          test -n "$ref" || { echo "FAIL: the default build printed no digest" >&2; exit 1; }
+          rm -rf /tmp/ovr && mkdir /tmp/ovr && git archive HEAD | tar -x -C /tmp/ovr
+          ( cd /tmp/ovr && autoreconf -fi >/dev/null 2>&1 && ./configure --enable-openmp=yes >/dev/null \
+            && make -j"$(nproc)" CXXFLAGS="-O2" CFLAGS="-O2" > build.log 2>&1 ) \
+            || { tail -30 /tmp/ovr/build.log >&2; exit 1; }
+          fma() { objdump -d --no-show-raw-insn "$1" | grep -c -E 'vfn?m(add|sub)[0-9]+[sp]d' || true; }
+          if echo | gcc -dM -E - | grep -q '__FMA__'; then
+            printf 'double f(double a,double b,double c){return a*b+c;}\n' | gcc -O2 -x c -c - -o /tmp/ctl.o
+            [ "$(fma /tmp/ctl.o)" -gt 0 ] || { echo "FAIL: control -- the FMA count cannot see a fused a*b+c" >&2; exit 1; }
+            echo "toolchain targets FMA by default: the FMA-count check below is live"
+          else
+            echo "toolchain does not target FMA by default: the FMA count is vacuous here, the digest check is not"
+          fi
+          n=$(fma /tmp/ovr/sdpa_dd-sdpa_newton.o); q=$(fma /tmp/ovr/external/i/QD/lib/libqd.a)
+          echo "fused multiply-add instructions after the override: sdpa_newton.o=$n libqd.a=$q"
+          [ "$n" = 0 ] && [ "$q" = 0 ] || { echo "FAIL: dd_real code was contracted after a make-time CXXFLAGS override" >&2; exit 1; }
+          got=$(digest /tmp/ovr/sdpa_dd ref_override.out)
+          echo "truss5 final-state digest: default build $ref, CXXFLAGS-override build $got"
+          [ "$got" = "$ref" ] || { echo "FAIL: overriding CXXFLAGS at make time changed the result" >&2; exit 1; }
 # Job C -- -ftrivial-auto-var-init=zero vs =pattern must give identical output.
 # This is the method that found the iMlaenv block-size bug. ASan cannot see an
 # in-bounds uninitialised stack read; this can.

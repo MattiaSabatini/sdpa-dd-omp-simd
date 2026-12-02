@@ -55,7 +55,16 @@ endif
 AUTOMAKE_OPTIONS = subdir-objects
 
 sdpa_dd_LDADD = $(pthread_lib) -L$(SPOOLES_LIBDIR) -lspooles -L$(QD_LIBDIR) -lqd -L$(MPLAPACK_LIBDIR)
-sdpa_dd_CXXFLAGS= $(OPENMP_CXXFLAGS) $(pthread_cflags) -I$(SPOOLES_INCLUDEDIR) -DUseMETIS=0 -I$(QD_INCLUDEDIR) $(OPENMPFLAGS) -I$(MPLAPACK_INCLUDEDIR)
+# MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-dd-omp-simd: $(FPCONTRACT_FLAG)
+# is also carried in the per-target flags. configure appends the pin to CXXFLAGS, but
+# "make CXXFLAGS=..." REPLACES CXXFLAGS and silently drops it. On a toolchain whose default
+# target has FMA (GCC 15 on Ubuntu defaults to -march=x86-64-v3) the compiler then fuses the
+# compensation terms of the dd_real algorithms and the results change: truss5 failed at
+# iteration 42 in exactly this way on the CI runner. automake places sdpa_dd_CXXFLAGS BEFORE
+# the user's CXXFLAGS, so a user who asks for a different -ffp-contract explicitly still gets
+# it; a user who merely sets other flags no longer loses the pin. When configure already put
+# the pin in CXXFLAGS (the default build) it appears twice, and the object code is unchanged.
+sdpa_dd_CXXFLAGS= $(OPENMP_CXXFLAGS) $(pthread_cflags) -I$(SPOOLES_INCLUDEDIR) -DUseMETIS=0 -I$(QD_INCLUDEDIR) $(OPENMPFLAGS) -I$(MPLAPACK_INCLUDEDIR) $(FPCONTRACT_FLAG)
 
 SUBDIRS = external
 
