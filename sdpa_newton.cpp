@@ -1515,7 +1515,7 @@ void Newton::calF3(dd_real &ret, DenseMatrix &F, DenseMatrix &G, DenseMatrix &X,
 // At exit it reports how many entries were verified, so a check that never fired is visible.
 static long long f3CheckedEntries = 0;
 static void f3CheckReport() {
-    fprintf(stderr, "SDPA_F3_CHECK: %lld four-lane F3 entries verified bit for bit against calF3\n", f3CheckedEntries);
+    fprintf(stderr, "SDPA_F3_CHECK: %lld SIMD (four- or eight-lane) F3 entries verified bit for bit against calF3\n", f3CheckedEntries);
 }
 static bool f3CheckRequested() {
     static int state = -1; // benign race: every thread computes the same value
@@ -1696,22 +1696,27 @@ void Newton::compute_bMat_dense_SDP(InputData &inputData, Solutions &currentPt, 
                 // sdpa-dd-omp-simd (GPLv2 2a, 2026-12-02): F3 entries of this row are batched
                 // four at a time into f3simd::avx2::calF3x4 (same results as calF3; see sdpa_f3simd.inc).
                 // Each batched entry still has exactly one owner and is written once, below.
+                // 2026-12-02: eight at a time (f3simd::avx512::calF3x8) when the CPU has AVX-512F.
                 const bool f3x4 = (formula == F3) && dd_simd::enabled();
-                SparseMatrix *f3A[4] = {NULL, NULL, NULL, NULL};
-                int f3row[4] = {0, 0, 0, 0};
-                int f3col[4] = {0, 0, 0, 0};
+                const int f3lanes = dd_simd::enabled512() ? 8 : 4;
+                SparseMatrix *f3A[8] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+                int f3row[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                int f3col[8] = {0, 0, 0, 0, 0, 0, 0, 0};
                 int f3n = 0;
                 auto f3flush = [&]() {
                     if (f3n == 0) return;
-                    dd_real v[4];
-                    f3simd::avx2::calF3x4(v, f3n, xMat, invzMat, Ai, f3A);
+                    dd_real v[8];
+                    if (f3lanes == 8)
+                        f3simd::avx512::calF3x8(v, f3n, xMat, invzMat, Ai, f3A);
+                    else
+                        f3simd::avx2::calF3x4(v, f3n, xMat, invzMat, Ai, f3A);
                     if (f3CheckRequested()) {
                         for (int t = 0; t < f3n; ++t) {
                             dd_real s;
                             calF3(s, work1, work2, xMat, invzMat, Ai, *f3A[t]);
                             if (memcmp(&s, &v[t], sizeof(dd_real)) != 0) {
-                                fprintf(stderr, "SDPA_F3_CHECK: calF3x4 differs from calF3 at bMat(%d,%d): %.17g %.17g vs %.17g %.17g\n",
-                                        f3row[t], f3col[t], v[t].x[0], v[t].x[1], s.x[0], s.x[1]);
+                                fprintf(stderr, "SDPA_F3_CHECK: calF3x%d differs from calF3 at bMat(%d,%d): %.17g %.17g vs %.17g %.17g\n",
+                                        f3lanes, f3row[t], f3col[t], v[t].x[0], v[t].x[1], s.x[0], s.x[1]);
                                 abort();
                             }
                         }
@@ -1742,7 +1747,7 @@ void Newton::compute_bMat_dense_SDP(InputData &inputData, Solutions &currentPt, 
                         f3A[f3n] = &Aj;
                         f3row[f3n] = (i > j) ? i : j;
                         f3col[f3n] = (i > j) ? j : i;
-                        if (++f3n == 4) f3flush();
+                        if (++f3n == f3lanes) f3flush();
                         continue;
                     }
 #endif

@@ -295,12 +295,12 @@ jobs:
             && make -j"$(nproc)" CXXFLAGS="-O2" CFLAGS="-O2" > build.log 2>&1 ) \
             || { tail -30 /tmp/ovr/build.log >&2; exit 1; }
           fma() { objdump -d --no-show-raw-insn "$1" | grep -c -E 'vfn?m(add|sub)[0-9]+[sp]d' || true; }
-          # The SIMD kernels (namespaces f3simd:: and dd_axpy_simd::) contain fmsub ON PURPOSE:
-          # the exact error of a binary64 product (see mplapack/dd_axpy_simd.h). Count fused
+          # The SIMD kernels (namespaces f3simd:: and dd_simd::) contain fmsub ON PURPOSE:
+          # the exact error of a binary64 product (see mplapack/dd_simd.h). Count fused
           # instructions OUTSIDE them, and inside them anything but that fmsub.
           fma_split() { # $1 = object/archive, $2 = outside|inside, $3 = regex
             objdump -d -C --no-show-raw-insn "$1" | awk -v want="$2" -v re="$3" '
-              /^[0-9a-f]+ <.*>:$/ { inside = ($0 ~ /f3simd::|dd_axpy_simd::/) }
+              /^[0-9a-f]+ <.*>:$/ { inside = ($0 ~ /f3simd::|dd_simd::/) }
               ((want == "inside") == inside) && $0 ~ re { n++ }
               END { print n + 0 }'
           }
@@ -319,22 +319,26 @@ jobs:
           echo "truss5 final-state digest: default build $ref, CXXFLAGS-override build $got"
           [ "$got" = "$ref" ] || { echo "FAIL: overriding CXXFLAGS at make time changed the result" >&2; exit 1; }
       # MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-dd-omp-simd: new step.
-      # The dense Schur-complement assembly computes F3 entries four at a time (f3simd::calF3x4).
+      # The dense Schur-complement assembly computes F3 entries four or eight at a time (f3simd::avx2::calF3x4, f3simd::avx512::calF3x8).
       # SDPA_F3_CHECK=1 recomputes every batched entry with the scalar calF3 and aborts on the
       # first differing bit; at exit it reports how many entries it verified. Require a
       # nonzero count (the check really ran on the SIMD path) and no abort.
-      - name: four-lane F3 entries equal the scalar calF3 bit for bit
+      # It runs at the runner's widest path (eight lanes on an AVX-512 runner) and with
+      # SDPA_SIMD=2 (four lanes).
+      - name: batched F3 entries equal the scalar calF3 bit for bit
         if: matrix.openmp == 'yes'
         run: |
           set -euo pipefail
+          for lvl in "" 2; do
           for p in qap5 mcp124-1; do
             xz -dkf "SDPLIB/data/$p.dat-s.xz"
-            rc=0; SDPA_F3_CHECK=1 OMP_NUM_THREADS=2 ./sdpa_dd -ds "SDPLIB/data/$p.dat-s" -o f3check.out -p param.sdpa > f3check.log 2>&1 || rc=$?
-            grep -q "calF3x4 differs" f3check.log && { grep "calF3x4 differs" f3check.log >&2; exit 1; }
+            rc=0; SDPA_SIMD=$lvl SDPA_F3_CHECK=1 OMP_NUM_THREADS=2 ./sdpa_dd -ds "SDPLIB/data/$p.dat-s" -o f3check.out -p param.sdpa > f3check.log 2>&1 || rc=$?
+            grep -q "differs from calF3" f3check.log && { grep "differs from calF3" f3check.log >&2; exit 1; }
             [ "$rc" != 134 ] || { echo "FAIL: $p aborted" >&2; exit 1; }
             n=$(sed -n 's/^SDPA_F3_CHECK: \([0-9]*\) .*/\1/p' f3check.log)
-            echo "$p: rc=$rc, $n four-lane F3 entries verified bit for bit"
+            echo "$p (SDPA_SIMD=${lvl:-default}): rc=$rc, $n SIMD F3 entries verified bit for bit"
             [ "${n:-0}" -gt 0 ] || { echo "FAIL: $p verified no entries -- the SIMD F3 path did not run" >&2; exit 1; }
+          done
           done
 # Job C -- -ftrivial-auto-var-init=zero vs =pattern must give identical output.
 # This is the method that found the iMlaenv block-size bug. ASan cannot see an
