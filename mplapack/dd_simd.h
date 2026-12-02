@@ -127,7 +127,111 @@ __attribute__((target("avx2,fma"), optimize("fp-contract=off"), noinline)) stati
     for (; i < m; i++)
         C[i] += temp * A[i];
 }
+
+/* Added 2026-12-02: the two inner statements of Rtrsm's Right/Lower/Transpose branch (the
+   panel solve of the lower blocked Cholesky):
+
+        B[i] = B[i] - temp * X[i]      dd_real * dd_real (sloppy, as above), then
+                                       dd_real - dd_real (sloppy, no QD_IEEE_ADD):
+                                         s = two_diff(a0, b0, e); e += a1; e -= b1;
+                                         s = quick_two_sum(s, e, e)
+                                       with two_diff(a, b): s = a - b; bb = s - a;
+                                         e = (a - (s - bb)) - (b + bb)
+        B[i] = temp * B[i]             dd_real * dd_real (sloppy, as above)
+
+   Same lane-by-lane transcription and the same single substitution (exact two_prod error by
+   fmsub) as axpy_avx2. */
+__attribute__((target("avx2,fma"), optimize("fp-contract=off"), noinline)) static void axmy_avx2(long m, const dd_real &temp, const dd_real *X, dd_real *B) {
+    const __m256d th = _mm256_set1_pd(temp.x[0]);
+    const __m256d tl = _mm256_set1_pd(temp.x[1]);
+    long i = 0;
+    for (; i + 3 < m; i += 4) {
+        const double *px = X[i].x;
+        const __m256d x01 = _mm256_loadu_pd(px), x23 = _mm256_loadu_pd(px + 4);
+        const __m256d xh = _mm256_permute4x64_pd(_mm256_unpacklo_pd(x01, x23), 0xd8);
+        const __m256d xl = _mm256_permute4x64_pd(_mm256_unpackhi_pd(x01, x23), 0xd8);
+        double *pb = B[i].x;
+        const __m256d b01 = _mm256_loadu_pd(pb), b23 = _mm256_loadu_pd(pb + 4);
+        const __m256d bh = _mm256_permute4x64_pd(_mm256_unpacklo_pd(b01, b23), 0xd8);
+        const __m256d bl = _mm256_permute4x64_pd(_mm256_unpackhi_pd(b01, b23), 0xd8);
+
+        // P = temp * X[i]   (QD sloppy dd*dd; a = temp, b = X[i])
+        __m256d p1 = _mm256_mul_pd(th, xh);
+        __m256d p2 = _mm256_fmsub_pd(th, xh, p1);                       // exact err of th*xh
+        const __m256d cross = _mm256_add_pd(_mm256_mul_pd(th, xl),       // a0*b1
+                                            _mm256_mul_pd(tl, xh));      // + a1*b0
+        p2 = _mm256_add_pd(p2, cross);
+        __m256d s = _mm256_add_pd(p1, p2);                              // quick_two_sum
+        p2 = _mm256_sub_pd(p2, _mm256_sub_pd(s, p1));
+        p1 = s;
+
+        // R = B - P   (QD sloppy dd - dd; a = B, b = P)
+        const __m256d s1 = _mm256_sub_pd(bh, p1);                       // two_diff(a0, b0)
+        const __m256d bb = _mm256_sub_pd(s1, bh);
+        __m256d e = _mm256_sub_pd(_mm256_sub_pd(bh, _mm256_sub_pd(s1, bb)), _mm256_add_pd(p1, bb));
+        e = _mm256_add_pd(e, bl);                                       // e += a1
+        e = _mm256_sub_pd(e, p2);                                       // e -= b1
+        const __m256d rh = _mm256_add_pd(s1, e);                        // quick_two_sum
+        const __m256d rl = _mm256_sub_pd(e, _mm256_sub_pd(rh, s1));
+
+        const __m256d lo_pair = _mm256_unpacklo_pd(rh, rl), hi_pair = _mm256_unpackhi_pd(rh, rl);
+        _mm256_storeu_pd(pb, _mm256_permute2f128_pd(lo_pair, hi_pair, 0x20));
+        _mm256_storeu_pd(pb + 4, _mm256_permute2f128_pd(lo_pair, hi_pair, 0x31));
+    }
+    for (; i < m; i++)
+        B[i] = B[i] - temp * X[i];
+}
+
+__attribute__((target("avx2,fma"), optimize("fp-contract=off"), noinline)) static void scale_avx2(long m, const dd_real &temp, dd_real *B) {
+    const __m256d th = _mm256_set1_pd(temp.x[0]);
+    const __m256d tl = _mm256_set1_pd(temp.x[1]);
+    long i = 0;
+    for (; i + 3 < m; i += 4) {
+        double *pb = B[i].x;
+        const __m256d b01 = _mm256_loadu_pd(pb), b23 = _mm256_loadu_pd(pb + 4);
+        const __m256d bh = _mm256_permute4x64_pd(_mm256_unpacklo_pd(b01, b23), 0xd8);
+        const __m256d bl = _mm256_permute4x64_pd(_mm256_unpackhi_pd(b01, b23), 0xd8);
+
+        // R = temp * B[i]   (QD sloppy dd*dd; a = temp, b = B[i])
+        __m256d p1 = _mm256_mul_pd(th, bh);
+        __m256d p2 = _mm256_fmsub_pd(th, bh, p1);
+        const __m256d cross = _mm256_add_pd(_mm256_mul_pd(th, bl), _mm256_mul_pd(tl, bh));
+        p2 = _mm256_add_pd(p2, cross);
+        const __m256d rh = _mm256_add_pd(p1, p2);
+        const __m256d rl = _mm256_sub_pd(p2, _mm256_sub_pd(rh, p1));
+
+        const __m256d lo_pair = _mm256_unpacklo_pd(rh, rl), hi_pair = _mm256_unpackhi_pd(rh, rl);
+        _mm256_storeu_pd(pb, _mm256_permute2f128_pd(lo_pair, hi_pair, 0x20));
+        _mm256_storeu_pd(pb + 4, _mm256_permute2f128_pd(lo_pair, hi_pair, 0x31));
+    }
+    for (; i < m; i++)
+        B[i] = temp * B[i];
+}
 #endif
+
+/* B[i] = B[i] - temp * X[i], i in [0, m), with the same results as that loop on every path. */
+static inline void axmy(long m, const dd_real &temp, const dd_real *X, dd_real *B) {
+#if DD_SIMD_HAVE_AVX2
+    if (m >= 8 && enabled()) {
+        axmy_avx2(m, temp, X, B);
+        return;
+    }
+#endif
+    for (long i = 0; i < m; i++)
+        B[i] = B[i] - temp * X[i];
+}
+
+/* B[i] = temp * B[i], i in [0, m), with the same results as that loop on every path. */
+static inline void scale(long m, const dd_real &temp, dd_real *B) {
+#if DD_SIMD_HAVE_AVX2
+    if (m >= 8 && enabled()) {
+        scale_avx2(m, temp, B);
+        return;
+    }
+#endif
+    for (long i = 0; i < m; i++)
+        B[i] = temp * B[i];
+}
 
 /* C[i] += temp * A[i], i in [0, m), with the same results as that loop on every path. */
 static inline void axpy(long m, const dd_real &temp, const dd_real *A, dd_real *C) {

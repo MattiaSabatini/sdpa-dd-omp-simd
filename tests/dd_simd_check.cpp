@@ -12,7 +12,7 @@
    that targets FMA by default would otherwise fuse them.
 
    Run it once per SIMD path: as is (the widest the CPU has), SDPA_SIMD=2 (AVX2), SDPA_SIMD=0.
-   axpy runs on vectors of every length 0..49 (the
+   Each of axpy, axmy and scale runs on vectors of every length 0..49 (the
    vector loops and every scalar tail), from operands drawn to reach the corner cases of QD's
    sloppy dd_real arithmetic: zero components, signed zeros, sums that cancel exactly, small
    integers, mixed magnitudes, infinities and NaN.  The output must equal the scalar loop's
@@ -105,6 +105,18 @@ int main() {
         for (long i = 0; i < m; i++) want[i] += temp * A[i];
         check("axpy", m, got, want);
 
+        // B - temp*X cancels when B = temp*X
+        for (long i = 0; i < m; i++)
+            if (I(0, 7) == 0) C[i] = temp * A[i];
+        got = C; want = C;
+        dd_simd::axmy(m, temp, A.data(), got.data());
+        for (long i = 0; i < m; i++) want[i] = want[i] - temp * A[i];
+        check("axmy", m, got, want);
+
+        got = C; want = C;
+        dd_simd::scale(m, temp, got.data());
+        for (long i = 0; i < m; i++) want[i] = temp * want[i];
+        check("scale", m, got, want);
     }
     std::printf("%ld cases, %ld different\n", cases, failures);
     return failures != 0;

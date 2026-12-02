@@ -80,6 +80,8 @@
 
 #include <mpblas_dd.h>
 #include "mplapack_omp_tuning.h"
+/* MODIFIED from upstream (BSD 2-clause), 2026-12-02, sdpa-dd-omp-simd: the two inner loops of the Right/Lower/Transpose branch (the Cholesky panel solve) call dd_simd::scale and dd_simd::axmy, which give the same results (see dd_simd.h). */
+#include "dd_simd.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -162,16 +164,12 @@ void Rtrsm_omp(const char *side, const char *uplo, const char *transa, const cha
             for (k = 1; k <= n; k = k + 1) {
                 if (nounit) {
                     temp = one / a[(k - 1) + (k - 1) * lda];
-                    for (i = i0; i <= i1; i = i + 1) {
-                        b[(i - 1) + (k - 1) * ldb] = temp * b[(i - 1) + (k - 1) * ldb];
-                    }
+                    dd_simd::scale(i1 - i0 + 1, temp, &b[(i0 - 1) + (k - 1) * ldb]);
                 }
                 for (j = k + 1; j <= n; j = j + 1) {
                     if (a[(j - 1) + (k - 1) * lda] != zero) {
                         temp = a[(j - 1) + (k - 1) * lda];
-                        for (i = i0; i <= i1; i = i + 1) {
-                            b[(i - 1) + (j - 1) * ldb] = b[(i - 1) + (j - 1) * ldb] - temp * b[(i - 1) + (k - 1) * ldb];
-                        }
+                        dd_simd::axmy(i1 - i0 + 1, temp, &b[(i0 - 1) + (k - 1) * ldb], &b[(i0 - 1) + (j - 1) * ldb]);
                     }
                 }
                 if (alpha != one) {
