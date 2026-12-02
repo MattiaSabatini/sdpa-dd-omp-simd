@@ -84,7 +84,7 @@ int main() {
         std::printf("self-test: a one-ulp change in the low component is detected\n");
     }
 #if DD_SIMD_HAVE_AVX2
-    const int level = dd_simd::enabled() ? 2 : 0;
+    const int level = dd_simd::level();
 #else
     const int level = 0;
 #endif

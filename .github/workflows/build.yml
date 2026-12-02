@@ -269,6 +269,7 @@ jobs:
             tests/dd_simd_check.cpp -L external/i/QD/lib -lqd -o dd_simd_check
           ./dd_simd_check | tee dd_simd_check.log
           grep -q '^SIMD level [1-9]' dd_simd_check.log || { echo "FAIL: no SIMD path on this runner" >&2; exit 1; }
+          SDPA_SIMD=2 ./dd_simd_check | grep -E '^SIMD level|cases'
           SDPA_SIMD=0 ./dd_simd_check > /dev/null
       # MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-dd-omp-simd: new step.
       # "make CXXFLAGS=..." replaces configure's CXXFLAGS, and with them the -ffp-contract=off

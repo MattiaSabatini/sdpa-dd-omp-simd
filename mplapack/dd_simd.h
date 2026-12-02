@@ -74,16 +74,26 @@
 namespace dd_simd {
 
 #if DD_SIMD_HAVE_AVX2
-__attribute__((unused)) static inline bool enabled() {
+/* Run-time SIMD level: 0 = scalar, 2 = AVX2+FMA, 5 = AVX-512F (added 2026-12-02).
+   SDPA_SIMD=0 forces the scalar loops, SDPA_SIMD=2 caps the level at AVX2, so one machine
+   can run all three paths and compare their SDPA_STATE_DIGEST. */
+__attribute__((unused)) static inline int level() {
     static int state = -1;          // benign race: every thread computes the same value
     if (state < 0) {
         const char *e = getenv("SDPA_SIMD");
-        bool off = (e != NULL && e[0] == '0');
         __builtin_cpu_init();
-        state = (!off && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) ? 1 : 0;
+        int l = 0;
+        if (!(e != NULL && e[0] == '0') && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
+            l = 2;
+            if (!(e != NULL && e[0] == '2') && __builtin_cpu_supports("avx512f"))
+                l = 5;
+        }
+        state = l;
     }
-    return state == 1;
+    return state;
 }
+__attribute__((unused)) static inline bool enabled() { return level() >= 2; }
+__attribute__((unused)) static inline bool enabled512() { return level() >= 5; }
 
 __attribute__((target("avx2,fma"), optimize("fp-contract=off"), unused, noinline)) static void axpy_avx2(long m, const dd_real &temp, const dd_real *A, dd_real *C) {
     const __m256d th = _mm256_set1_pd(temp.x[0]);
@@ -207,11 +217,90 @@ __attribute__((target("avx2,fma"), optimize("fp-contract=off"), unused, noinline
     for (; i < m; i++)
         B[i] = temp * B[i];
 }
+
+/* Added 2026-12-02: eight-lane AVX-512F versions of the three kernels above. Each lane runs
+   the same binary64 sequence as the AVX2 lanes (and hence as QD's scalar code); only the
+   vector width and the (de)interleaving shuffles differ. */
+#define DD_SIMD_AVX512 __attribute__((target("avx512f"), optimize("fp-contract=off"), unused))
+struct dd8 {
+    __m512d h, l;
+};
+DD_SIMD_AVX512 static inline dd8 load8(const dd_real *p) { // 8 dd_real -> hi and lo vectors
+    const double *d = p[0].x;
+    const __m512d a = _mm512_loadu_pd(d), b = _mm512_loadu_pd(d + 8);
+    dd8 r;
+    r.h = _mm512_permutex2var_pd(a, _mm512_set_epi64(14, 12, 10, 8, 6, 4, 2, 0), b);
+    r.l = _mm512_permutex2var_pd(a, _mm512_set_epi64(15, 13, 11, 9, 7, 5, 3, 1), b);
+    return r;
+}
+DD_SIMD_AVX512 static inline void store8(dd_real *p, const dd8 &v) {
+    double *d = p[0].x;
+    _mm512_storeu_pd(d, _mm512_permutex2var_pd(v.h, _mm512_set_epi64(11, 3, 10, 2, 9, 1, 8, 0), v.l));
+    _mm512_storeu_pd(d + 8, _mm512_permutex2var_pd(v.h, _mm512_set_epi64(15, 7, 14, 6, 13, 5, 12, 4), v.l));
+}
+DD_SIMD_AVX512 static inline dd8 mul8(const dd_real &t, const dd8 &b) { // QD sloppy t*b
+    const __m512d th = _mm512_set1_pd(t.x[0]), tl = _mm512_set1_pd(t.x[1]);
+    const __m512d p1 = _mm512_mul_pd(th, b.h);
+    __m512d p2 = _mm512_fmsub_pd(th, b.h, p1);                                            // exact err
+    p2 = _mm512_add_pd(p2, _mm512_add_pd(_mm512_mul_pd(th, b.l), _mm512_mul_pd(tl, b.h))); // a0*b1 + a1*b0
+    dd8 r;
+    r.h = _mm512_add_pd(p1, p2); // quick_two_sum
+    r.l = _mm512_sub_pd(p2, _mm512_sub_pd(r.h, p1));
+    return r;
+}
+DD_SIMD_AVX512 __attribute__((noinline)) static void axpy_avx512(long m, const dd_real &temp, const dd_real *A, dd_real *C) {
+    long i = 0;
+    for (; i + 7 < m; i += 8) {
+        const dd8 c = load8(C + i);
+        const dd8 p = mul8(temp, load8(A + i));
+        const __m512d s = _mm512_add_pd(c.h, p.h); // C += P (QD sloppy +=; x = C, a = P)
+        const __m512d bb = _mm512_sub_pd(s, c.h);
+        __m512d e = _mm512_add_pd(_mm512_sub_pd(c.h, _mm512_sub_pd(s, bb)), _mm512_sub_pd(p.h, bb));
+        e = _mm512_add_pd(e, c.l);
+        e = _mm512_add_pd(e, p.l);
+        dd8 r;
+        r.h = _mm512_add_pd(s, e);
+        r.l = _mm512_sub_pd(e, _mm512_sub_pd(r.h, s));
+        store8(C + i, r);
+    }
+    for (; i < m; i++)
+        C[i] += temp * A[i];
+}
+DD_SIMD_AVX512 __attribute__((noinline)) static void axmy_avx512(long m, const dd_real &temp, const dd_real *X, dd_real *B) {
+    long i = 0;
+    for (; i + 7 < m; i += 8) {
+        const dd8 b = load8(B + i);
+        const dd8 p = mul8(temp, load8(X + i));
+        const __m512d s = _mm512_sub_pd(b.h, p.h); // B - P (QD sloppy dd - dd; a = B, b = P)
+        const __m512d bb = _mm512_sub_pd(s, b.h);
+        __m512d e = _mm512_sub_pd(_mm512_sub_pd(b.h, _mm512_sub_pd(s, bb)), _mm512_add_pd(p.h, bb));
+        e = _mm512_add_pd(e, b.l);
+        e = _mm512_sub_pd(e, p.l);
+        dd8 r;
+        r.h = _mm512_add_pd(s, e);
+        r.l = _mm512_sub_pd(e, _mm512_sub_pd(r.h, s));
+        store8(B + i, r);
+    }
+    for (; i < m; i++)
+        B[i] = B[i] - temp * X[i];
+}
+DD_SIMD_AVX512 __attribute__((noinline)) static void scale_avx512(long m, const dd_real &temp, dd_real *B) {
+    long i = 0;
+    for (; i + 7 < m; i += 8)
+        store8(B + i, mul8(temp, load8(B + i)));
+    for (; i < m; i++)
+        B[i] = temp * B[i];
+}
+#undef DD_SIMD_AVX512
 #endif
 
 /* B[i] = B[i] - temp * X[i], i in [0, m), with the same results as that loop on every path. */
 static inline void axmy(long m, const dd_real &temp, const dd_real *X, dd_real *B) {
 #if DD_SIMD_HAVE_AVX2
+    if (m >= 16 && enabled512()) {
+        axmy_avx512(m, temp, X, B);
+        return;
+    }
     if (m >= 8 && enabled()) {
         axmy_avx2(m, temp, X, B);
         return;
@@ -224,6 +313,10 @@ static inline void axmy(long m, const dd_real &temp, const dd_real *X, dd_real *
 /* B[i] = temp * B[i], i in [0, m), with the same results as that loop on every path. */
 static inline void scale(long m, const dd_real &temp, dd_real *B) {
 #if DD_SIMD_HAVE_AVX2
+    if (m >= 16 && enabled512()) {
+        scale_avx512(m, temp, B);
+        return;
+    }
     if (m >= 8 && enabled()) {
         scale_avx2(m, temp, B);
         return;
@@ -236,6 +329,10 @@ static inline void scale(long m, const dd_real &temp, dd_real *B) {
 /* C[i] += temp * A[i], i in [0, m), with the same results as that loop on every path. */
 static inline void axpy(long m, const dd_real &temp, const dd_real *A, dd_real *C) {
 #if DD_SIMD_HAVE_AVX2
+    if (m >= 16 && enabled512()) {
+        axpy_avx512(m, temp, A, C);
+        return;
+    }
     if (m >= 8 && enabled()) {
         axpy_avx2(m, temp, A, C);
         return;
