@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-07-31: Schur-complement (bMat) construction threaded. See git log. */
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-08-05: the dense Schur complement bMat is built in its LOWER TRIANGLE ONLY; the strict upper half was accumulated every iteration and never read. See git log. */
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-11-30, sdpa-dd-omp-simd: calF3 skips the dd_real product for coefficients +1/-1 with an exact substitute (unitTimes). See the comment above calF3 and git log. */
+/* MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-dd-omp-simd: dense F3 entries computed several at a time with SIMD (sdpa_f3simd.inc), with the same results; SDPA_F3_CHECK=1 verifies them. See compute_bMat_dense_SDP and git log. */
 #include <sdpa_newton.h>
 #include <sdpa_parts.h>
 #include <vector>
@@ -34,6 +35,8 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+/* MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-dd-omp-simd: run-time SIMD dispatch shared with mplapack/ (dd_simd::enabled, SDPA_SIMD=0). */
+#include "dd_simd.h"
 
 // review2 dimension edge 2: m and SDP_nBlock are each bounded by the reader,
 // but their PRODUCT was formed in signed int at the allocation sites below.
@@ -1506,6 +1509,38 @@ void Newton::calF3(dd_real &ret, DenseMatrix &F, DenseMatrix &G, DenseMatrix &X,
     return;
 }
 
+#include "sdpa_f3simd.inc"
+
+// SDPA_F3_CHECK=1: verify every 4-lane F3 entry against calF3, bit for bit (diagnostic).
+// At exit it reports how many entries were verified, so a check that never fired is visible.
+static long long f3CheckedEntries = 0;
+static void f3CheckReport() {
+    fprintf(stderr, "SDPA_F3_CHECK: %lld four-lane F3 entries verified bit for bit against calF3\n", f3CheckedEntries);
+}
+static bool f3CheckRequested() {
+    static int state = -1; // benign race: every thread computes the same value
+    if (state < 0) {
+        const char *e = getenv("SDPA_F3_CHECK");
+        const int s = (e != NULL && e[0] != '\0' && e[0] != '0') ? 1 : 0;
+#ifdef _OPENMP
+#pragma omp critical(sdpa_f3_check_init)
+#endif
+        {
+            if (state < 0) {
+                if (s) atexit(f3CheckReport);
+                state = s;
+            }
+        }
+    }
+    return state == 1;
+}
+static void f3CheckCount(int n) {
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
+    f3CheckedEntries += n;
+}
+
 void Newton::compute_bMat_dense_SDP(InputData &inputData, Solutions &currentPt, WorkVariables &work, ComputeTime &com) {
     int m = currentPt.mDim;
     int SDP_nBlock = inputData.SDP_nBlock;
@@ -1657,6 +1692,36 @@ void Newton::compute_bMat_dense_SDP(InputData &inputData, Solutions &currentPt, 
                 }
                 a_pre += Time::rGetUseTime() - t_start2;
 
+#if DD_SIMD_HAVE_AVX2
+                // sdpa-dd-omp-simd (GPLv2 2a, 2026-12-02): F3 entries of this row are batched
+                // four at a time into f3simd::avx2::calF3x4 (same results as calF3; see sdpa_f3simd.inc).
+                // Each batched entry still has exactly one owner and is written once, below.
+                const bool f3x4 = (formula == F3) && dd_simd::enabled();
+                SparseMatrix *f3A[4] = {NULL, NULL, NULL, NULL};
+                int f3row[4] = {0, 0, 0, 0};
+                int f3col[4] = {0, 0, 0, 0};
+                int f3n = 0;
+                auto f3flush = [&]() {
+                    if (f3n == 0) return;
+                    dd_real v[4];
+                    f3simd::avx2::calF3x4(v, f3n, xMat, invzMat, Ai, f3A);
+                    if (f3CheckRequested()) {
+                        for (int t = 0; t < f3n; ++t) {
+                            dd_real s;
+                            calF3(s, work1, work2, xMat, invzMat, Ai, *f3A[t]);
+                            if (memcmp(&s, &v[t], sizeof(dd_real)) != 0) {
+                                fprintf(stderr, "SDPA_F3_CHECK: calF3x4 differs from calF3 at bMat(%d,%d): %.17g %.17g vs %.17g %.17g\n",
+                                        f3row[t], f3col[t], v[t].x[0], v[t].x[1], s.x[0], s.x[1]);
+                                abort();
+                            }
+                        }
+                        f3CheckCount(f3n);
+                    }
+                    for (int t = 0; t < f3n; ++t)
+                        bMat.de_ele[f3row[t] + m * f3col[t]] += v[t];
+                    f3n = 0;
+                };
+#endif
                 for (int k2 = 0; k2 < nConstraint; k2++) {
                     int j = inputData.SDP_constraint[l][k2];
                     int jb = inputData.SDP_blockIndex[l][k2];
@@ -1672,6 +1737,15 @@ void Newton::compute_bMat_dense_SDP(InputData &inputData, Solutions &currentPt, 
                         continue;
                     }
 
+#if DD_SIMD_HAVE_AVX2
+                    if (f3x4) {
+                        f3A[f3n] = &Aj;
+                        f3row[f3n] = (i > j) ? i : j;
+                        f3col[f3n] = (i > j) ? j : i;
+                        if (++f3n == 4) f3flush();
+                        continue;
+                    }
+#endif
                     dd_real value;
                     switch (formula) {
                     case F1:
@@ -1700,6 +1774,9 @@ void Newton::compute_bMat_dense_SDP(InputData &inputData, Solutions &currentPt, 
                     const int bcol = (i > j) ? j : i;
                     bMat.de_ele[brow + m * bcol] += value;
                 } // end of 'for (int j)'
+#if DD_SIMD_HAVE_AVX2
+                f3flush(); // the last 1-3 batched entries of this row, if any
+#endif
 
                 const double t = Time::rGetUseTime() - t_start1;
                 switch (formula) {

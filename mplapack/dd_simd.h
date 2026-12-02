@@ -74,7 +74,7 @@
 namespace dd_simd {
 
 #if DD_SIMD_HAVE_AVX2
-static inline bool enabled() {
+__attribute__((unused)) static inline bool enabled() {
     static int state = -1;          // benign race: every thread computes the same value
     if (state < 0) {
         const char *e = getenv("SDPA_SIMD");
@@ -85,7 +85,7 @@ static inline bool enabled() {
     return state == 1;
 }
 
-__attribute__((target("avx2,fma"), optimize("fp-contract=off"), noinline)) static void axpy_avx2(long m, const dd_real &temp, const dd_real *A, dd_real *C) {
+__attribute__((target("avx2,fma"), optimize("fp-contract=off"), unused, noinline)) static void axpy_avx2(long m, const dd_real &temp, const dd_real *A, dd_real *C) {
     const __m256d th = _mm256_set1_pd(temp.x[0]);
     const __m256d tl = _mm256_set1_pd(temp.x[1]);
     long i = 0;
@@ -141,7 +141,7 @@ __attribute__((target("avx2,fma"), optimize("fp-contract=off"), noinline)) stati
 
    Same lane-by-lane transcription and the same single substitution (exact two_prod error by
    fmsub) as axpy_avx2. */
-__attribute__((target("avx2,fma"), optimize("fp-contract=off"), noinline)) static void axmy_avx2(long m, const dd_real &temp, const dd_real *X, dd_real *B) {
+__attribute__((target("avx2,fma"), optimize("fp-contract=off"), unused, noinline)) static void axmy_avx2(long m, const dd_real &temp, const dd_real *X, dd_real *B) {
     const __m256d th = _mm256_set1_pd(temp.x[0]);
     const __m256d tl = _mm256_set1_pd(temp.x[1]);
     long i = 0;
@@ -182,7 +182,7 @@ __attribute__((target("avx2,fma"), optimize("fp-contract=off"), noinline)) stati
         B[i] = B[i] - temp * X[i];
 }
 
-__attribute__((target("avx2,fma"), optimize("fp-contract=off"), noinline)) static void scale_avx2(long m, const dd_real &temp, dd_real *B) {
+__attribute__((target("avx2,fma"), optimize("fp-contract=off"), unused, noinline)) static void scale_avx2(long m, const dd_real &temp, dd_real *B) {
     const __m256d th = _mm256_set1_pd(temp.x[0]);
     const __m256d tl = _mm256_set1_pd(temp.x[1]);
     long i = 0;
