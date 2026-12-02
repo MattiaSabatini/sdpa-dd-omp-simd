@@ -1,0 +1,146 @@
+/*
+ * Copyright (c) 2026
+ *      Mattia Sabatini
+ *      All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ */
+/* NEW FILE (BSD 2-clause), 2026-11-30, sdpa-dd-omp-simd: no upstream file corresponds to
+   it; licensed like the rest of mplapack/.
+
+   AVX2 version of the dd_real "axpy" statement
+
+        C[i] += temp * A[i]          for i in [0, m)
+
+   that forms the innermost loop of Rgemm_NN/NT and Rsyrk (lower, no transpose), i.e. the
+   update kernels of the blocked Cholesky.
+
+   SAME RESULTS.  Every lane executes exactly the IEEE binary64 operations, in the same
+   order, that the bundled QD 2.3.23 executes for the scalar statement under this project's
+   configuration (QD_SLOPPY_MUL, no QD_IEEE_ADD, -ffp-contract=off):
+
+     dd_real * dd_real (sloppy):   p1 = two_prod(a0, b0, p2)
+                                   p2 += (a0*b1 + a1*b0)       two roundings, then one add
+                                   p1 = quick_two_sum(p1, p2, p2)
+     dd_real += dd_real (sloppy):  s = two_sum(x0, a0, e); e += x1; e += a1;
+                                   x0 = quick_two_sum(s, e, x1)
+
+   The only substitution is inside two_prod: QD computes the product error with Dekker's
+   split, this kernel with one fused multiply-subtract.  Both return the EXACT error of the
+   binary64 product (Dekker: Shewchuk 1997, Thm. 18; FMA: by definition), so the bits are
+   identical for every product that neither overflows nor underflows into the subnormal range
+   -- the same argument this project already relies on for its aarch64 QD_FMS build.
+   Nothing else is fused: the cross terms use separate multiplies and an add.
+
+   DISPATCH.  The kernel is compiled for AVX2+FMA with a function target attribute and chosen
+   at run time, so the binary stays generic x86-64.  SDPA_SIMD=0 forces the original scalar
+   loop; comparing SDPA_STATE_DIGEST with and without it on one machine checks the claim.
+
+   OUT OF LINE.  The kernel entry points are noinline.  When the default target already has
+   AVX2/FMA (GCC 15 on Ubuntu targets x86-64-v3) the compiler may otherwise inline them into
+   their callers; the code is the same, but the intended fmsub then sits under the caller's
+   symbol, where the CI contraction guard cannot tell it from an unwanted fusion.  Keeping them
+   separate keeps every kernel instruction attributable to the kernel. */
+#ifndef DD_SIMD_H
+#define DD_SIMD_H
+
+#include <cstdlib>
+
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(SDPA_NO_SIMD)
+#define DD_SIMD_HAVE_AVX2 1
+#include <immintrin.h>
+#endif
+
+namespace dd_simd {
+
+#if DD_SIMD_HAVE_AVX2
+static inline bool enabled() {
+    static int state = -1;          // benign race: every thread computes the same value
+    if (state < 0) {
+        const char *e = getenv("SDPA_SIMD");
+        bool off = (e != NULL && e[0] == '0');
+        __builtin_cpu_init();
+        state = (!off && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) ? 1 : 0;
+    }
+    return state == 1;
+}
+
+__attribute__((target("avx2,fma"), optimize("fp-contract=off"), noinline)) static void axpy_avx2(long m, const dd_real &temp, const dd_real *A, dd_real *C) {
+    const __m256d th = _mm256_set1_pd(temp.x[0]);
+    const __m256d tl = _mm256_set1_pd(temp.x[1]);
+    long i = 0;
+    for (; i + 3 < m; i += 4) {
+        // load 4 dd_real (hi,lo interleaved) and deinterleave into hi / lo vectors
+        const double *pa = A[i].x;
+        const __m256d a01 = _mm256_loadu_pd(pa), a23 = _mm256_loadu_pd(pa + 4);
+        const __m256d ah = _mm256_permute4x64_pd(_mm256_unpacklo_pd(a01, a23), 0xd8);
+        const __m256d al = _mm256_permute4x64_pd(_mm256_unpackhi_pd(a01, a23), 0xd8);
+        double *pc = C[i].x;
+        const __m256d c01 = _mm256_loadu_pd(pc), c23 = _mm256_loadu_pd(pc + 4);
+        const __m256d ch = _mm256_permute4x64_pd(_mm256_unpacklo_pd(c01, c23), 0xd8);
+        const __m256d cl = _mm256_permute4x64_pd(_mm256_unpackhi_pd(c01, c23), 0xd8);
+
+        // P = temp * A[i]   (QD sloppy dd*dd; a = temp, b = A[i])
+        __m256d p1 = _mm256_mul_pd(th, ah);
+        __m256d p2 = _mm256_fmsub_pd(th, ah, p1);                       // exact err of th*ah
+        const __m256d cross = _mm256_add_pd(_mm256_mul_pd(th, al),       // a0*b1
+                                            _mm256_mul_pd(tl, ah));      // + a1*b0
+        p2 = _mm256_add_pd(p2, cross);
+        __m256d s = _mm256_add_pd(p1, p2);                              // quick_two_sum
+        p2 = _mm256_sub_pd(p2, _mm256_sub_pd(s, p1));
+        p1 = s;
+
+        // C += P   (QD sloppy +=; x = C, a = P)
+        const __m256d s1 = _mm256_add_pd(ch, p1);                       // two_sum(x0, a0)
+        const __m256d bb = _mm256_sub_pd(s1, ch);
+        __m256d e = _mm256_add_pd(_mm256_sub_pd(ch, _mm256_sub_pd(s1, bb)), _mm256_sub_pd(p1, bb));
+        e = _mm256_add_pd(e, cl);                                       // e += x1
+        e = _mm256_add_pd(e, p2);                                       // e += a1
+        const __m256d rh = _mm256_add_pd(s1, e);                        // quick_two_sum
+        const __m256d rl = _mm256_sub_pd(e, _mm256_sub_pd(rh, s1));
+
+        // re-interleave and store
+        const __m256d lo_pair = _mm256_unpacklo_pd(rh, rl), hi_pair = _mm256_unpackhi_pd(rh, rl);
+        _mm256_storeu_pd(pc, _mm256_permute2f128_pd(lo_pair, hi_pair, 0x20));
+        _mm256_storeu_pd(pc + 4, _mm256_permute2f128_pd(lo_pair, hi_pair, 0x31));
+    }
+    for (; i < m; i++)
+        C[i] += temp * A[i];
+}
+#endif
+
+/* C[i] += temp * A[i], i in [0, m), with the same results as that loop on every path. */
+static inline void axpy(long m, const dd_real &temp, const dd_real *A, dd_real *C) {
+#if DD_SIMD_HAVE_AVX2
+    if (m >= 8 && enabled()) {
+        axpy_avx2(m, temp, A, C);
+        return;
+    }
+#endif
+    for (long i = 0; i < m; i++)
+        C[i] += temp * A[i];
+}
+
+} // namespace dd_simd
+
+#endif

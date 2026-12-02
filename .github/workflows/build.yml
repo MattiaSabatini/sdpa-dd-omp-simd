@@ -256,6 +256,21 @@ jobs:
             mplapack/sdpa_dd-*.o -L external/i/QD/lib -lqd -lm
           OMP_NUM_THREADS=4 ./kernel_form_invariant
       # MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-dd-omp-simd: new step.
+      # tests/dd_simd_check.cpp runs every kernel of mplapack/dd_simd.h on operands drawn
+      # to reach the corner cases of QD's dd_real arithmetic and requires the scalar
+      # statement's bits, against the bundled QD of this build. The runner must actually take
+      # a SIMD path, or the comparison would be vacuous. -ffp-contract=off keeps the scalar
+      # reference unfused on compilers that target FMA by default.
+      - name: SIMD kernels give the bits of QD's scalar statements
+        if: matrix.openmp == 'yes'
+        run: |
+          set -euo pipefail
+          g++ -O2 -ffp-contract=off -Wall -Wextra -Werror -I mplapack -I external/i/QD/include \
+            tests/dd_simd_check.cpp -L external/i/QD/lib -lqd -o dd_simd_check
+          ./dd_simd_check | tee dd_simd_check.log
+          grep -q '^SIMD level [1-9]' dd_simd_check.log || { echo "FAIL: no SIMD path on this runner" >&2; exit 1; }
+          SDPA_SIMD=0 ./dd_simd_check > /dev/null
+      # MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-dd-omp-simd: new step.
       # "make CXXFLAGS=..." replaces configure's CXXFLAGS, and with them the -ffp-contract=off
       # pin. GCC 15 on Ubuntu targets x86-64-v3 (FMA) by default, so a build made that way
       # had 389 fused instructions in sdpa_newton.o and solved truss5 differently (Cholesky

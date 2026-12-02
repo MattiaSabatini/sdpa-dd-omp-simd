@@ -31,6 +31,8 @@
 /* MODIFIED from upstream (BSD 2-clause; this file is BSD-licensed MPLAPACK, not GPL -- the original copyright notice above is retained and the change is recorded here), 2026-07-31: restored netlib dgemm zero-skip. See git log. */
 /* MODIFIED from upstream (BSD 2-clause; this file is BSD-licensed MPLAPACK, not GPL -- the original copyright notice above is retained and the change is recorded here), 2026-07-31: OpenMP gated on work, width and nesting. See git log. */
 #include <mpblas_dd.h>
+/* MODIFIED from upstream (BSD 2-clause), 2026-11-30, sdpa-dd-omp-simd: innermost axpy loop replaced by dd_simd::axpy, which gives the same results (see dd_simd.h). */
+#include "dd_simd.h"
 #include "mplapack_omp_tuning.h"
 #ifdef _OPENMP
 #include <omp.h>
@@ -60,9 +62,7 @@ void Rgemm_NN_omp(mplapackint m, mplapackint n, mplapackint k, dd_real alpha, dd
         for (l = 0; l < k; l++) {
             if (B[l + j * ldb] != 0.0) {
                 temp = alpha * B[l + j * ldb];
-                for (i = 0; i < m; i++) {
-                    C[i + j * ldc] += temp * A[i + l * lda];
-                }
+                dd_simd::axpy(m, temp, &A[l * lda], &C[j * ldc]);
             }
         }
     }

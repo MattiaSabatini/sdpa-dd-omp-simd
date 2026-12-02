@@ -46,6 +46,7 @@ mplapack/Rtrsm_omp.cpp\
 mplapack/Rtrmm_omp.cpp\
 mplapack/Rsyrk_omp.cpp\
 mplapack/mplapack_omp_tuning.h\
+mplapack/dd_simd.h\
 mplapack/mpblas_dd.h\
 mplapack/mplapack_config.h\
 mplapack/mplapack_dd.h\

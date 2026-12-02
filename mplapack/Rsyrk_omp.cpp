@@ -82,6 +82,8 @@
 
 #include <mpblas_dd.h>
 #include "mplapack_omp_tuning.h"
+/* MODIFIED from upstream (BSD 2-clause), 2026-11-30, sdpa-dd-omp-simd: innermost axpy loop replaced by dd_simd::axpy, which gives the same results (see dd_simd.h). */
+#include "dd_simd.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -149,9 +151,7 @@ void Rsyrk_omp(const char *uplo, const char *trans, mplapackint const n, mplapac
         for (l = 1; l <= k; l = l + 1) {
             if (a[(j - 1) + (l - 1) * lda] != zero) {
                 temp = alpha * a[(j - 1) + (l - 1) * lda];
-                for (i = j; i <= n; i = i + 1) {
-                    c[(i - 1) + (j - 1) * ldc] += temp * a[(i - 1) + (l - 1) * lda];
-                }
+                dd_simd::axpy(n - j + 1, temp, &a[(j - 1) + (l - 1) * lda], &c[(j - 1) + (j - 1) * ldc]);
             }
         }
     }
