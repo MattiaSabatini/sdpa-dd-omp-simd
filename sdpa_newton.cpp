@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
 
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-07-31: Schur-complement (bMat) construction threaded. See git log. */
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-08-05: the dense Schur complement bMat is built in its LOWER TRIANGLE ONLY; the strict upper half was accumulated every iteration and never read. See git log. */
+/* MODIFIED from upstream (GPLv2 2a notice), 2026-11-30, sdpa-dd-omp-simd: calF3 skips the dd_real product for coefficients +1/-1 with an exact substitute (unitTimes). See the comment above calF3 and git log. */
 #include <sdpa_newton.h>
 #include <sdpa_parts.h>
 #include <vector>
@@ -1438,6 +1439,28 @@ void Newton::calF2(dd_real &ret, DenseMatrix &F, DenseMatrix &G, DenseMatrix &X,
     } // end of switch
 }
 
+/* MODIFIED from upstream (GPLv2 2a notice), 2026-11-30, sdpa-dd-omp-simd: exact unit-coefficient shortcut in calF3.
+
+   Dense moment relaxations have constraint matrices of +1/-1.  For u = +1 or -1, QD's sloppy
+   dd_real product u*z (two_prod via Dekker split, then p2 += a0*b1 + a1*b0, then
+   quick_two_sum) evaluates to (u*z.hi + 0.0, u*z.lo + 0.0) BIT FOR BIT, including the sign
+   of zero (the "+ 0.0" reproduces the -0 -> +0 normalisation the full product performs):
+     two_prod(u, h) = (u*h, +0);  p2 = +0 + (u*l + (+-0)) = u*l with -0 -> +0;
+     quick_two_sum(u*h, p2) = (u*h + p2, ...) = (u*h, p2) for a normalised z, and
+     (+0, +0) when z == 0.
+   So unitTimes() replaces the multiplication without changing a single bit; any other
+   coefficient takes the original expression.  Checked by SDPA_STATE_DIGEST. */
+static inline int unitKind(const dd_real &v) {
+    if (v.x[1] == 0.0) {
+        if (v.x[0] == 1.0) return 1;
+        if (v.x[0] == -1.0) return -1;
+    }
+    return 0;
+}
+static inline dd_real unitTimes(int kind, const dd_real &z) {
+    return (kind > 0) ? dd_real(z.x[0] + 0.0, z.x[1] + 0.0) : dd_real(-z.x[0] + 0.0, -z.x[1] + 0.0);
+}
+
 void Newton::calF3(dd_real &ret, DenseMatrix &F, DenseMatrix &G, DenseMatrix &X, DenseMatrix &invZ, SparseMatrix &Ai, SparseMatrix &Aj) {
     // Ai and Aj are SPARSE
     ret = 0.0;
@@ -1447,19 +1470,21 @@ void Newton::calF3(dd_real &ret, DenseMatrix &F, DenseMatrix &G, DenseMatrix &X,
         int alpha = Aj.row_index[index1];
         int beta = Aj.column_index[index1];
         dd_real value1 = Aj.sp_ele[index1];
+        const int kind1 = unitKind(value1);
         sum = 0.0;
         for (int index2 = 0; index2 < Ai.NonZeroCount; ++index2) {
             int gamma = Ai.row_index[index2];
             int delta = Ai.column_index[index2];
             dd_real value2 = Ai.sp_ele[index2];
-            dd_real plu = value2 * invZ.de_ele[delta + invZ.nCol * beta] * X.de_ele[alpha + X.nCol * gamma];
+            const int kind2 = unitKind(value2);
+            dd_real plu = (kind2 ? unitTimes(kind2, invZ.de_ele[delta + invZ.nCol * beta]) : value2 * invZ.de_ele[delta + invZ.nCol * beta]) * X.de_ele[alpha + X.nCol * gamma];
             sum += plu;
             if (gamma != delta) {
-                dd_real plu2 = value2 * invZ.de_ele[gamma + invZ.nCol * beta] * X.de_ele[alpha + X.nCol * delta];
+                dd_real plu2 = (kind2 ? unitTimes(kind2, invZ.de_ele[gamma + invZ.nCol * beta]) : value2 * invZ.de_ele[gamma + invZ.nCol * beta]) * X.de_ele[alpha + X.nCol * delta];
                 sum += plu2;
             }
         }
-        ret += value1 * sum;
+        ret += (kind1 ? unitTimes(kind1, sum) : value1 * sum);
         if (alpha == beta) {
             continue;
         }
@@ -1468,14 +1493,15 @@ void Newton::calF3(dd_real &ret, DenseMatrix &F, DenseMatrix &G, DenseMatrix &X,
             int gamma = Ai.row_index[index2];
             int delta = Ai.column_index[index2];
             dd_real value2 = Ai.sp_ele[index2];
-            dd_real plu = value2 * invZ.de_ele[delta + invZ.nCol * alpha] * X.de_ele[beta + X.nCol * gamma];
+            const int kind2 = unitKind(value2);
+            dd_real plu = (kind2 ? unitTimes(kind2, invZ.de_ele[delta + invZ.nCol * alpha]) : value2 * invZ.de_ele[delta + invZ.nCol * alpha]) * X.de_ele[beta + X.nCol * gamma];
             sum += plu;
             if (gamma != delta) {
-                dd_real plu2 = value2 * invZ.de_ele[gamma + invZ.nCol * alpha] * X.de_ele[beta + X.nCol * delta];
+                dd_real plu2 = (kind2 ? unitTimes(kind2, invZ.de_ele[gamma + invZ.nCol * alpha]) : value2 * invZ.de_ele[gamma + invZ.nCol * alpha]) * X.de_ele[beta + X.nCol * delta];
                 sum += plu2;
             }
         }
-        ret += value1 * sum;
+        ret += (kind1 ? unitTimes(kind1, sum) : value1 * sum);
     } // end of 'for (index1)'
     return;
 }
