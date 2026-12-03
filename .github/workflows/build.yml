@@ -340,6 +340,40 @@ jobs:
             [ "${n:-0}" -gt 0 ] || { echo "FAIL: $p verified no entries -- the SIMD F3 path did not run" >&2; exit 1; }
           done
           done
+      # MODIFIED from upstream (GPLv2 2a notice), 2026-12-03, sdpa-dd-omp-simd: new step.
+      # The default build and the FMA build of the README (--enable-qd-fma=gnu with -mfma)
+      # must reproduce the final states of sdpa-dd-omp ba78286 computed on the Intel laptop
+      # (bench/repro/results/ref.tsv), on the runner's widest SIMD path and on the scalar
+      # loops. The FMA build must really have FMA in the bundled QD.
+      - name: the default and the FMA build reproduce the reference final states
+        if: matrix.openmp == 'yes'
+        run: |
+          set -euo pipefail
+          d=/tmp/ddfma; rm -rf "$d" && mkdir "$d" && git archive HEAD | tar -x -C "$d"
+          ( cd "$d" && autoreconf -fi >/dev/null 2>&1 \
+            && ./configure --enable-openmp=yes --enable-fp-contract=off --enable-qd-fma=gnu \
+                 CXXFLAGS="-g -O2 -mfma" CFLAGS="-g -O2 -mfma" >/dev/null \
+            && make -j"$(nproc)" > build.log 2>&1 ) || { tail -30 "$d/build.log" >&2; exit 1; }
+          grep -q '^#define QD_FMA(' "$d/external/i/QD/include/qd/qd_config.h" \
+            || { echo "FAIL: --enable-qd-fma=gnu built a QD without FMA" >&2; exit 1; }
+          # The SIMD kernel test, against the FMA build's QD.
+          g++ -O2 -mfma -ffp-contract=off -I mplapack -I "$d/external/i/QD/include" \
+            tests/dd_simd_check.cpp -L "$d/external/i/QD/lib" -lqd -o dd_simd_check_fma
+          ./dd_simd_check_fma | grep -E '^SIMD level|cases'
+          fail=0
+          for ref in control1:1d88a6f9f3ab7ea0 theta1:d4b80847e78947d7 truss5:94e6061aefb5163f; do
+            p=${ref%%:*}; want=${ref#*:}
+            xz -dkf "SDPLIB/data/$p.dat-s.xz"
+            for b in ./sdpa_dd "$d/sdpa_dd"; do
+            for lvl in "" 0; do
+              SDPA_SIMD=$lvl SDPA_STATE_DIGEST=1 OMP_NUM_THREADS=2 "$b" -ds "SDPLIB/data/$p.dat-s" -o ref.out -p param.sdpa >/dev/null 2>&1 || true
+              got=$(sed -n 's/^stateDigest  = \([0-9a-f]*\).*/\1/p' ref.out)
+              echo "$p ($b, SDPA_SIMD=${lvl:-default}): $got, reference $want"
+              [ "$got" = "$want" ] || fail=1
+            done
+            done
+          done
+          [ "$fail" = 0 ] || { echo "FAIL: a final state differs from the reference" >&2; exit 1; }
 # Job C -- -ftrivial-auto-var-init=zero vs =pattern must give identical output.
 # This is the method that found the iMlaenv block-size bug. ASan cannot see an
 # in-bounds uninitialised stack read; this can.
