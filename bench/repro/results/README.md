@@ -1,0 +1,30 @@
+# Raw results
+
+Measured on 2026-12-02 (timings) and 2026-12-03 (reproducibility batteries and F3 counts) on
+an Intel Core i7-1065G7 (4 cores / 8 threads, AVX-512), Ubuntu under
+WSL2, GCC 9.4. Every solver was built from source with its own default recipe:
+
+- `c1` … `c8` = commits 1 to 8 of this repository, each built on its own; `c1` is sdpa-dd-omp
+  `ba78286` plus the read-only digest (the reference);
+- `c8fma` = commit 8 built with the FMA recipe (`--enable-qd-fma=gnu`, `-mfma`);
+- `nakatamaho` = nakatamaho/sdpa-dd `6eaad8d`;
+- `simd-avx512`, `simd-avx2` = commit 8 at its default level (AVX-512 on this CPU) and with
+  `SDPA_SIMD=2`; `simd-fma-*` the same for `c8fma`; `simd-scalar` = commit 8 with `SDPA_SIMD=0`.
+
+All problems are SDPLIB instances from `SDPLIB/data/`, solved with the bundled `param.sdpa`
+(the 10-iteration runs cap it at 10 iterations).
+
+| File | What it holds | Produced by |
+|---|---|---|
+| `ref.tsv` | Reproducibility battery of `c1`: problem, threads, repeat, iterations, phase, seconds, final-state digest | `bench/repro/repro_check.sh` |
+| `simd-avx512.tsv`, `simd-avx2.tsv`, `simd-scalar.tsv`, `simd-fma-avx512.tsv`, `simd-fma-avx2.tsv` | The same battery for commit 8 on each path and build; all 13/13 give the same digests as `ref.tsv` | `bench/repro/repro_check.sh` |
+| `intermediate/c2.tsv` … `intermediate/c7*.tsv` | Quick battery (`QUICK=1`: `control1`, `theta1`, `truss5`, `hinf1`, `qap5`) of commits 2 to 7; `-scalar` with `SDPA_SIMD=0`, `-avx2` with `SDPA_SIMD=2` | `bench/repro/repro_check.sh` |
+| `f3_check.tsv` | Number of SIMD F3 entries that `SDPA_F3_CHECK=1` verified against the scalar `calF3`, per problem (commit 8, 2 threads): generic build on the eight-lane and the four-lane path, FMA build on the eight-lane path | `SDPA_F3_CHECK=1 ./sdpa_dd ...` |
+| `per_commit.tsv` | 10-iteration runs of every commit on theta2 and truss8 at 1 and 4 threads, 4 interleaved rounds: round, build, problem, threads, seconds | shell loop (see the note below) |
+| `avx512_vs_avx2.tsv` | Commit 8, the same binary at its default level (`gen-5`, `fma-5`) and with `SDPA_SIMD=2` (`gen-2`, `fma-2`), 10 iterations, 5 interleaved rounds: round, build-level, problem, threads, seconds, solver-reported "Make bMat" seconds, solver-reported Cholesky seconds | shell loop (see the note below) |
+| `full_solves.tsv` | Full solves at 4 threads, 3 interleaved rounds: round, solver, problem, seconds, iterations, phase, digest (`none` for nakatamaho, which has no digest), full-precision primal objective | shell loop (see the note below) |
+
+The timing loops were plain shell loops: each round runs every build once, in a fixed order,
+and records the wall time. To reproduce comparable numbers on your machine, use
+`bench/repro/speed_bench.sh`, which does the same with rotating order and prints minima and
+medians.

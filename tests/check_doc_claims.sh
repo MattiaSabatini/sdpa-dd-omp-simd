@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# MODIFIED from upstream (GPLv2 2a notice), 2026-12-01, sdpa-dd-omp-simd: the upstream README now
+# lives in README.sdpa-dd-omp.md (README.md describes this fork), so the checks read it there.
 # Regression guard for KNOWN-STALE published claims.
 #
 # WHY THIS EXISTS. Four separate times in this campaign a claim was corrected in one copy and left
@@ -29,7 +31,7 @@ bad()  { note FAIL "$1"; fail=$((fail+1)); }
 current_claims() { grep -vE '^[[:space:]]*>' "$1"; }
 
 # --- 1. the release must not describe itself as unreleased -------------------------------------
-for f in README.md BENCHMARKS.md INSTALL.md; do
+for f in README.sdpa-dd-omp.md BENCHMARKS.md INSTALL.md; do
   if grep -qE 'release is pending|pending and not yet tagged' "$f"; then
     bad "$f still says the v7.1.3-omp.3 release is pending"
   fi
@@ -57,7 +59,7 @@ fi
 # --- 4. the convergence claim must name the tolerances actually tested ---------------------------
 # Markup-insensitive: strip * and _ before matching, or a bolded "**any**" slips past a pattern
 # that allows a single asterisk. (That exact hole was found by this script's own negative control.)
-for f in README.md INSTALL.md BENCHMARKS.md; do
+for f in README.sdpa-dd-omp.md INSTALL.md BENCHMARKS.md; do
   if tr -d '*_' < "$f" | grep -qiE 'under any (reachable )?tolerance|any tolerance (dd|it) can reach'; then
     bad "$f claims non-convergence under ANY tolerance; only two settings were tested"
   fi
@@ -79,7 +81,7 @@ done
 # 24-thread ADVANTAGE. Same digits, different quantity -- the guard cannot tell them apart, so it
 # should not try.
 for pat in '47\.08' '6\.44 s' '7\.29×' '13\.5×' '2\.65×' '60\.84'; do
-  for f in README.md BENCHMARKS.md; do
+  for f in README.sdpa-dd-omp.md BENCHMARKS.md; do
     if current_claims "$f" | grep -qE "$pat"; then
       bad "$f still carries the superseded v7.1.3-omp.2 value $pat"
     fi
@@ -89,15 +91,15 @@ if grep -qE '^\| upstream `6eaad8d`' BENCHMARKS.md; then
   grep -qE 'current `main`' BENCHMARKS.md \
     || bad "BENCHMARKS.md's upstream tables do not name the fork build they measured"
 fi
-if grep -qE 'upstream, 24 threads' README.md; then
-  grep -qE 'Measured 2026-08-25 on current `main`' README.md \
-    || bad "README.md's upstream table does not name the fork build and date"
+if grep -qE 'upstream, 24 threads' README.sdpa-dd-omp.md; then
+  grep -qE 'Measured 2026-08-25 on current `main`' README.sdpa-dd-omp.md \
+    || bad "README.sdpa-dd-omp.md's upstream table does not name the fork build and date"
 fi
 
 # --- 6. the jittery dE3-fill cell must not be quoted to three significant figures ---------------
 # Six runs across two campaigns span 4.34-4.90 s (12%). "5.06x" and "4.92x" have both been
 # published from it; neither is supportable. The published wording must stay approximate.
-for f in README.md INSTALL.md BENCHMARKS.md; do
+for f in README.sdpa-dd-omp.md INSTALL.md BENCHMARKS.md; do
   # Bare ratio anywhere in a current claim: 5.06 and 4.92 are specific enough not to collide
   # with anything else this project publishes, and requiring a nearby "fill"/"default route"
   # missed the sentence that states the ratio with neither word on the line.
@@ -134,13 +136,13 @@ done
 # advantage, which is a different quantity measured against a different denominator, so the rule
 # keys on 7.13x -- the specific over-precise headline that kept recurring -- plus a positive
 # requirement that the approximation is stated.
-for f in README.md INSTALL.md BENCHMARKS.md; do
+for f in README.sdpa-dd-omp.md INSTALL.md BENCHMARKS.md; do
   if current_claims "$f" | tr -d '*_' | grep -qE '7\.13×'; then
     bad "$f quotes the dE4 headline as 7.13x; its cell spreads 8.2% across 9 runs (say ~7.2x)"
   fi
 done
-grep -qE 'about a \*\*7\.2×\*\* improvement' README.md \
-  || bad "README.md no longer states the dE4 headline as an approximation"
+grep -qE 'about a \*\*7\.2×\*\* improvement' README.sdpa-dd-omp.md \
+  || bad "README.sdpa-dd-omp.md no longer states the dE4 headline as an approximation"
 
 if [ "${1:-}" != "--self-test" ]; then
   if [ "$fail" -eq 0 ]; then
@@ -164,14 +166,14 @@ fi
 
 tmp=$(mktemp -d) || exit 2
 trap 'rm -rf "$tmp"' EXIT
-cp README.md INSTALL.md BENCHMARKS.md tests/check_doc_claims.sh "$tmp/" 2>/dev/null
+cp README.sdpa-dd-omp.md INSTALL.md BENCHMARKS.md tests/check_doc_claims.sh "$tmp/" 2>/dev/null
 mkdir -p "$tmp/tests" && cp tests/check_doc_claims.sh "$tmp/tests/"
 
 probes=0
 dead=0
 probe() { # label file sed-expression
   probes=$((probes+1))
-  cp README.md INSTALL.md BENCHMARKS.md "$tmp/" 2>/dev/null
+  cp README.sdpa-dd-omp.md INSTALL.md BENCHMARKS.md "$tmp/" 2>/dev/null
   ( cd "$tmp" && sed -i.bak "$3" "$2" && bash tests/check_doc_claims.sh >/dev/null 2>&1 )
   if [ $? -eq 0 ]; then
     note DEAD "$1 -- rule did not fire"
@@ -185,7 +187,7 @@ probe() { # label file sed-expression
 # "Fixed in [`v7.1.3-omp.3`]" line, and it died the moment that notice was removed -- which is
 # exactly the failure this self-test exists to catch, caught by the self-test. The title is the one
 # line in the file that cannot move without the file becoming a different document.
-probe "release described as pending"        README.md    's|^# sdpa-dd-omp$|# sdpa-dd-omp (release is pending)|'
+probe "release described as pending"        README.sdpa-dd-omp.md    's|^# sdpa-dd-omp$|# sdpa-dd-omp (release is pending)|'
 probe "scaling table stops naming build"    INSTALL.md   's/Measured on current `main`/Measured/'
 probe "non-convergence under ANY tolerance" INSTALL.md   's/either of the two tolerance settings/**any** tolerance dd can reach/'
 probe "superseded v.2 value returns"        BENCHMARKS.md 's/| 46\.55 | 47\.01 |/| 47.08 | 47.29 |/'
@@ -194,7 +196,7 @@ probe "upstream table stops naming build"   BENCHMARKS.md 's/current `main`/that
 # memory ratio that legitimately changes when the memory is re-measured. (The previous probe was
 # tied to "2.3× less" and went dead the moment that became 2.4×.)
 probe "dE3-fill quoted to 3 sig figs"       INSTALL.md   's/about 5× faster/4.92× faster/'
-probe "dE4 headline to 3 sig figs"          README.md    's/about a \*\*7.2×\*\* improvement/a **7.13×** improvement/'
+probe "dE4 headline to 3 sig figs"          README.sdpa-dd-omp.md    's/about a \*\*7.2×\*\* improvement/a **7.13×** improvement/'
 
 echo
 if [ "$dead" -eq 0 ]; then

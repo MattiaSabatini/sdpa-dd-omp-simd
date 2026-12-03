@@ -1,189 +1,201 @@
-# sdpa-dd-omp
+# sdpa-dd-omp-simd
 
-An OpenMP-threaded, reproducible fork of **sdpa-dd**, a semidefinite-programming solver that works
-in double-double arithmetic — roughly 32 significant digits, carried as an unevaluated sum of two
-IEEE doubles.
+A faster build of the double-double SDP solver **sdpa-dd**. It returns the same results as
+[sdpa-dd-omp](https://github.com/Canonical111/sdpa-dd-omp), the reproducible OpenMP fork it is
+built on: every final iterate is identical, at any thread count. sdpa-dd-omp, in turn, gives
+the same optimal values as the original [nakatamaho/sdpa-dd](https://github.com/nakatamaho/sdpa-dd),
+but not identical iterates: the original's threaded runs change from run to run in the last
+digits.
 
-Upstream builds with OpenMP, but threading it as shipped is not merely unprofitable. On small
-problems more cores make it monotonically **slower** — 24.5× slower on 24 cores than on one, on a
-user's m=16 input. On large sparse problems it threads *neither* of the two regions that dominate
-the runtime, so 24 cores buy it **4.9%**. And its threaded runs are not reproducible: one SDPLIB
-problem ran 69, 74 and 88 interior-point iterations across three identical invocations.
+On full solves of SDPLIB problems it is **2.2–3.0×** faster than sdpa-dd-omp on CPUs with AVX2
+and **2.6–3.6×** on CPUs with AVX-512, and up to **4.6×** with the FMA build. The gain grows with
+problem size.
 
-This fork threads the regions that actually dominate, makes threaded results bit-identical at any
-thread count, fixes a decimal reader that silently turned high-precision input into NaN, and
-re-derives the rule that decides how the Schur complement is factored.
+The speed comes from SIMD (AVX2 and AVX-512) kernels for the two regions that dominate dense
+problems: the Schur-complement assembly (formula F3) and the dense Cholesky factorisation. Each
+vector lane repeats QD's scalar double-double operations on its own element, so no rounding
+changes. Dense moment relaxations, whose constraint coefficients are almost all ±1, gain the
+most.
 
-Fork of [nakatamaho/sdpa-dd](https://github.com/nakatamaho/sdpa-dd) at `6eaad8d9` — see that
-repository for upstream's own documentation. Reported upstream; not adopted there, which is why
-this fork exists.
+## Lineage
 
-| | |
+| | Repository | What it adds |
+|---|---|---|
+| 1 | [nakatamaho/sdpa-dd](https://github.com/nakatamaho/sdpa-dd) `6eaad8d` | SDPA in double-double arithmetic (QD library, ~32 significant digits) |
+| 2 | [Canonical111/sdpa-dd-omp](https://github.com/Canonical111/sdpa-dd-omp) `ba78286` | Threads the dominant regions with results independent of the thread count; input, exit-status and robustness fixes. Its documentation is kept unchanged in [README.sdpa-dd-omp.md](README.sdpa-dd-omp.md), [INSTALL.md](INSTALL.md), [BENCHMARKS.md](BENCHMARKS.md) and [doc/technical.pdf](doc/technical.pdf). |
+| 3 | **this repository** | The SIMD kernels and the other changes below |
+
+## Installation
+
+### Requirements
+
+| Component | Debian/Ubuntu package | Tested versions | Notes |
+|---|---|---|---|
+| GCC (C and C++, with OpenMP) and GNU make | `build-essential` | GCC 9.4, 13.3 and 15.2 (15.2 on Ubuntu 26.04, CI); make 4.2.1 | Clang builds it too; the results were checked with GCC only |
+| Autotools: autoconf, automake, libtool | `autoconf automake libtool` | autoconf 2.69, automake 1.16.1, libtool 2.4.6 (Ubuntu 20.04); Ubuntu 26.04's (CI) | This repository ships no `configure`; `autoreconf -fi` generates it |
+| QD 2.3.23 | bundled | — | Built automatically by `configure` |
+| SPOOLES 2.2 | bundled | — | Built automatically |
+| xz, Python 3 (optional) | `xz-utils`, `python3` | xz 5.2.4, Python 3.8 | Only for the [reproducibility check](#reproducibility) |
+
+### Quick install (Debian/Ubuntu)
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential autoconf automake libtool
+git clone https://github.com/MattiaSabatini/sdpa-dd-omp-simd.git
+cd sdpa-dd-omp-simd
+bash .claude/skills/install-sdpa-omp/scripts/install.sh
+```
+
+The script checks that every tool is there, runs `autoreconf`, configures with OpenMP, builds,
+solves `example1` and checks that the OpenMP runtime is linked. It ends with `DONE`, or with
+`FATAL` and the log of the step that failed. It makes the generic build described below; the
+binary is `./sdpa_dd`. Options: `--prefix DIR` also copies it to `DIR/bin`; `--serial` builds
+without OpenMP.
+
+### The same build by hand
+
+Generic binary, for any machine sdpa-dd-omp supports. On x86-64 it picks the AVX-512 or AVX2
+kernels at run time when the CPU has them:
+
+```bash
+autoreconf -fi
+./configure --enable-openmp=yes --enable-fp-contract=off
+make -j"$(nproc)"
+```
+
+- `autoreconf -fi` generates `configure`. Run it again after every `git pull`.
+- `--enable-openmp=yes` builds the threaded solver.
+- `--enable-fp-contract=off` (already the default here) stops the compiler from fusing
+  multiplications and additions in the double-double code. Some compilers do that by default
+  (GCC 15 on Ubuntu 26.04 targets x86-64-v3); with `=fast` or `=default` the results would
+  depend on the compiler.
+- `make -j"$(nproc)"` compiles on all cores. It has nothing to do with the number of threads
+  the solver uses (see [Usage](#usage)).
+
+Fastest build: **x86-64 with FMA only** (Intel Haswell 2013+, AMD Piledriver 2012+). On a CPU
+without FMA it stops with an illegal-instruction error; it never gives a different answer. On
+aarch64 use the generic build, which already uses FMA there.
+
+```bash
+autoreconf -fi
+./configure --enable-openmp=yes --enable-fp-contract=off --enable-qd-fma=gnu \
+            CXXFLAGS="-g -O2 -mfma" CFLAGS="-g -O2 -mfma"
+make -j"$(nproc)"
+```
+
+`--enable-qd-fma=gnu` and `-mfma` let the bundled QD and the solver use the CPU's FMA
+instruction where QD's algorithms call for one. If you override `CXXFLAGS` or `CFLAGS` in other
+ways, see [custom compiler flags](doc/verification.md#custom-compiler-flags).
+
+### Check the installation
+
+```bash
+./sdpa_dd -ds example1.dat-s -o example1.out -p param.sdpa
+grep -E 'phase.value|objValPrimal' example1.out     # pdOPT and -4.1899999999999999e+01
+ldd sdpa_dd | grep gomp                             # a libgomp line: OpenMP is linked
+nm -C sdpa_dd | grep -c 'dd_simd::.*avx2'           # more than 0: the SIMD kernels are compiled in
+```
+
+If the last line prints 0, the build runs the scalar loops: the same results, without the
+speed-up. Whether the CPU can use the kernels is decided at run time. To check that the results
+are identical, see [Reproducibility](#reproducibility).
+
+### macOS and other notes
+
+- **macOS:** `brew install gcc autoconf automake libtool`, then the same script; it uses
+  Homebrew's GCC, because Apple clang has no OpenMP. The script was verified on Apple Silicon
+  for sdpa-dd-omp; the changes of this repository have not been run on macOS. The SIMD kernels
+  are x86-64 only, so Apple Silicon runs the scalar loops.
+- [INSTALL.md](INSTALL.md) is sdpa-dd-omp's installation guide, kept unchanged, with
+  troubleshooting and the choice of thread count. Its "short version" clones sdpa-dd-omp: to
+  install this repository, clone it as above; the rest applies as written.
+
+## Usage
+
+```bash
+OMP_NUM_THREADS=4 ./sdpa_dd -ds problem.dat-s -o problem.out -p param.sdpa
+```
+
+Input, output and parameter files are as for sdpa-dd-omp. Set `OMP_NUM_THREADS` to the number of physical
+cores; more threads were slower in our tests. Optional environment variables:
+
+| Variable | Effect |
 |---|---|
-| **Build and run it** | [INSTALL.md](INSTALL.md) — build, verify, choose a thread count, troubleshoot |
-| **Why it works this way** | [doc/technical.pdf](doc/technical.pdf) — mechanisms, the derivation behind the factorisation rule, every environment variable, the exit-status contract, and what is *not* established (source: [doc/technical.tex](doc/technical.tex)) |
-| **Full benchmark tables** | [BENCHMARKS.md](BENCHMARKS.md), raw per-repeat data in [`bench/`](bench/) |
+| `SDPA_SIMD=0` | Use the original scalar loops (same results, slower) |
+| `SDPA_SIMD=2` | Use AVX2 at most, even on an AVX-512 CPU |
+| `SDPA_STATE_DIGEST=1` | Print a 64-bit hash of every bit of the final iterate, to compare runs and builds |
+| `SDPA_F3_CHECK=1` | Recompute every SIMD-computed F3 entry with the scalar code and abort on any difference (slow; for testing) |
 
-## What was improved
+## Changes
 
-**Threading the regions that dominate.** The `bMat` constraint loop, the **sparse Schur-complement
-Cholesky**, the **sparse Schur-complement assembly**, the Cholesky panel kernels and the X/Z
-inverse-Cholesky triangulars are all threaded here. The last two of those five are the ones that
-matter on large problems and are entirely serial upstream — which is the whole explanation for the
-`dE4` row in the tables below.
+On top of sdpa-dd-omp `ba78286`; the source explains, next to each change, why it cannot alter a
+result:
 
-Both the assembled Schur complement and the finished Cholesky factor are **bit-identical at any
-thread count by construction**, not by luck: for a fixed pivot each worker owns one destination
-row, every read comes from the pivot row, and no sum is ever reassociated.
+- `SDPA_STATE_DIGEST` and a reproducibility battery in [`bench/repro/`](bench/repro/).
+- Bug fix: keep `-ffp-contract=off` when flags are overridden at make time; configure passes
+  target flags such as `-mfma` to the bundled QD.
+- Exact shortcut in `calF3` for ±1 constraint coefficients.
+- AVX2 kernel for the double-double axpy in the Cholesky updates (`Rgemm`, `Rsyrk`).
+- AVX2 kernels for the Cholesky panel solve (`Rtrsm`).
+- Dense F3 Schur-complement entries computed four at a time with AVX2.
+- AVX-512 versions of the Cholesky kernels.
+- Dense F3 entries computed eight at a time with AVX-512.
 
-The backward triangular solve is the one region deliberately left serial. It *is* a reassociated
-sum, and no arrangement avoids that. `sdpa-gmp-omp` threads it behind an opt-in flag by fixing the
-chunk count independently of the team size, which yields one reproducible answer at every thread
-count — but a *different* answer from the serial reduction, which is exactly why it is opt-in
-there. dd could do the same with a `qd_real` accumulator; that would likewise be a new answer, not
-the old one computed faster. This fork keeps the pass serial rather than spend bit-identity with
-the serial computation on a fraction of one phase. [doc/technical.pdf](doc/technical.pdf) §5.5 has
-the argument.
+All SIMD code is chosen at run time, so one binary runs on any x86-64 CPU. The accumulation
+order and the threading are exactly those of sdpa-dd-omp.
 
-**Threading no longer makes small problems slower.** Upstream enters its parallel regions
-regardless of problem size — it has a threshold mechanism, but it is disabled behind `if (0)` and
-cannot simply be switched on, because the `_ref` bodies it dispatches to are absent and would not
-link. On a user's `max_custom_scaled.dat-s` (m=16) upstream degrades at *every* thread count,
-ending **24.5× slower on 24 cores than on 1**; this fork is flat to four decimal places, because
-the work/width gate declines to thread what cannot repay itself.
+## Results
 
-**Hardware FMA for the bundled QD on Apple Silicon — about 1.6×.** QD's own `configure` runs its
-FMA probe only under `case $host in powerpc*-*-*)`, so the default `--enable-fma=auto` silently
-resolves to *none* on aarch64: `QD_FMA`/`QD_FMS` stay undefined and `two_prod` — the most-executed
-primitive in the whole solver — compiles the Dekker two-way split instead of `p=a*b; err=fma(a,b,-p)`.
-On Apple Silicon that is **72 instructions against 8** (`dd_real::operator*`: 71 against 13), the
-difference including two conditional branches for the split's overflow guard. Enabling it moves the
-solver's main loop by **1.59× in aggregate** at one thread, 1.21–1.63× per problem, against a
-repeat spread of 0.1–2.8%.
+Full solves at 4 threads, median of 3 interleaved runs, Intel Core i7-1065G7 (AVX-512). The AVX2
+rows are the same binary with `SDPA_SIMD=2`, which is what a CPU without AVX-512 runs:
 
-It is also **bit-identical and strictly more correct**, both measured rather than assumed: 16
-SDPLIB problems across 96 runs give 0/16 hash mismatches in all four comparisons with identical
-iteration counts, and near `DBL_MAX` the Dekker split overflows and returns `inf`/`nan` for a
-finite product where FMA does not. The gate is deliberately **aarch64-only** — on x86-64 without
-`-mfma`, GCC lowers `__builtin_fma` to a libm *call*, which is slower than the split, and this
-project builds generic x86-64 on purpose so binaries stay bit-identical across AMD and Intel nodes.
-x86-64 is provably untouched: 74/74 objects identical after stripping, `.text` byte-identical, and
-all 60 published state-hash cells regenerated and matched.
-
-**High-precision input is read correctly.** QD's decimal converter overflows internally at 309 or
-more mantissa digits and *returns success while producing NaN*, so a 600-digit spelling of an
-ordinary number entered the SDP matrices as NaN and surfaced as a bogus `cholesky miss condition`
-at iteration 0 — the solver reporting an infeasible problem when the problem was fine. On a user's
-600-digit input, upstream terminates after **0 iterations**; this fork reaches **pdOPT in 43
-iterations**. Truncating that same input to 45 digits makes *upstream* solve it correctly, which
-isolates the cause to token length rather than to arithmetic.
-
-**The same answers on arm64 and x86-64.** GCC and clang default to `-ffp-contract=fast`, and
-`dd_real` arithmetic is header-inline — so *the compiler* decides whether the compensation terms of
-the double-double algorithms get folded into an FMA, and folding there deletes the very rounding
-error `two_sum` exists to capture. Baseline x86-64 has no FMA to fold into and arm64 does, so the
-two platforms ran different arithmetic. This fork pins `-ffp-contract=off` by default across every
-SDPA, `mplapack` and bundled-QD translation unit; an M1 build then matches the x86-64 reference on
-**20 of 20** problems. Hardware FMA is untouched (`__builtin_fma` still compiles to one `fmsub`),
-x86-64 object code is byte-identical with and without the flag, and the cost is ~1% per iteration.
-
-**Reproducibility, measured rather than asserted.** A checksum over every scalar of the final
-`xMat`/`yVec`/`zMat` is identical at 1/2/4/8/24 threads, and CI compares the *assembled matrix and
-the factor themselves* — not the printed solution, which carries 17 digits where a `dd_real`
-carries 32, so a factor can change without any printed field moving. Repeated runs at **one**
-thread count are checked too; that is the check a race passes the between-thread-count comparison
-by moving both sides, and its absence is exactly what let `v7.1.3-omp.2` ship.
-
-**A re-derived factorisation choice (2026-08-24).** Four gates decide dense vs sparse for the Schur
-complement. Gate 3 is a cheap pre-screen on the *aggregate* sparsity pattern; gate 4 is the real
-test, on the *ordered fill*. Gate 3 screened at 0.25·m² while gate 4 rejected at 0.40·m² — so the
-pre-screen was the stricter test and overruled the real one. Demoting gate 3 to gate 4's own
-constant is provable rather than optimistic: symbolic factorisation only *adds* entries, so
-aggregate > F implies fill > F, which makes 0.40 the **largest sound cutoff** and 0.25 conservatism
-with nothing behind it. **One tunable replaces two.** No SDPLIB problem changes route; on a
-221-instance bootstrap census, 167 stop taking a route that cost 2.6–6.7× in time and 1.8–2.5× in
-memory. Not "sparse always wins": `truss5` has an ordered fill of 1.0 and dense is genuinely faster
-there — both rules send it dense, which is the point of testing fill rather than assuming.
-
-**Two smaller inherited defects, fixed.** `mplapack` 2.0.1 dropped netlib `dgemm`'s zero-skip guard,
-so multiplying by zero still paid full multiprecision cost — restored in `Rgemm_NN_omp.cpp` and
-`Rgemm_NT_omp.cpp`, worth up to 2× serial. And the reduced per-formula timers reported
-worker-seconds where elapsed time was expected, so a region looked *more* expensive the more it was
-parallelised.
-
-**Reporting that does not lie.** Upstream exits 0 on every path, including fatal errors, so a
-crashed run is indistinguishable from a solved one in any harness that checks exit codes. This fork
-distinguishes them, and reports a recoverable numerical failure as `solveStatus = PARTIAL` naming
-the failing iteration. The full contract is in [doc/technical.pdf](doc/technical.pdf) §10.
-
-## The benchmarks
-
-Three views, and they measure different things:
-
-- **20 SDPLIB problems on three machines** — the broad-coverage set, and the one to start from,
-  though every problem in it takes a dense `bMat` and so misses the path below entirely;
-- **the large sparse problems** — where the difference actually lives, because they are the only
-  ones that reach the threaded sparse Cholesky and assembly;
-- **small problems** — where upstream's threading is actively harmful and this fork's gating is the
-  whole story.
-
-[BENCHMARKS.md](BENCHMARKS.md) is the full dossier and says which table to use for what.
-
-### 20 SDPLIB problems (m = 21…1106), three machines
-
-External wall clock, median of 3 pinned repeats. The headline is quoted **per iteration** — because
-the FP-contraction pin changed iteration counts on 12 of the 20 problems, and a wall-clock ratio
-across differing iteration counts mixes speed with path length.
-
-| | EPYC 7232P (8 cores) | i9-13900K (24 cores) | M1 Max (8P+2E) |
+| Solver | theta2 (m = 498) | truss8 (m = 496) | theta3 (m = 1106) |
 |---|---:|---:|---:|
-| sdpa-dd 7.1.2 (2009), single-threaded | 1107.3 s | 309.6 s | 360.0 s |
-| upstream master, threaded, at its best | 537.8 s | 136.7 s | 112.4 s |
-| **this fork**, at its best | **292.0 s** @8 thr | **58.8 s** @24 thr | **44.9 s** @8 thr |
-| **vs sdpa-dd 7.1.2, per iteration** | **3.82×** | **5.13×** | **7.78×** |
+| nakatamaho/sdpa-dd `6eaad8d` | 10.91 s | 15.68 s | 77.41 s |
+| sdpa-dd-omp `ba78286` | 6.36 s | 9.63 s | 66.40 s |
+| **sdpa-dd-omp-simd**, generic build, AVX2 | **2.45 s (2.60×)** | **4.36 s (2.21×)** | **22.51 s (2.95×)** |
+| **sdpa-dd-omp-simd**, generic build, AVX-512 | **2.20 s (2.89×)** | **3.68 s (2.62×)** | **18.71 s (3.55×)** |
+| **sdpa-dd-omp-simd**, FMA build, AVX-512 | **1.81 s (3.51×)** | **3.24 s (2.97×)** | **14.40 s (4.61×)** |
 
-The per-iteration row is the one to quote; the wall-clock rows above it are given because they are
-what a user actually waits for, but a ratio between them mixes speed with path length. Per-machine
-detail, per-problem rows and the iteration counts are in [BENCHMARKS.md](BENCHMARKS.md).
+Speed-ups are relative to sdpa-dd-omp. nakatamaho/sdpa-dd is not reproducible when threaded: its
+iteration count and final objective change from run to run. Details, the FMA build with AVX2, the
+effect of each commit and the AVX-512 measurements: [doc/performance.md](doc/performance.md).
 
-**Threaded upstream is nondeterministic** — `control1` across three repeats: 69/74/88 iterations at
-24 threads on the i9, 69/82/109 at 8 threads on the EPYC, where this fork runs 71/71/71 on both —
-so the vs-upstream figures are observed end-to-end speedups rather than strictly same-trajectory
-comparisons.
+## Reproducibility
 
-### The large sparse problems, against upstream
+On 13 problems (11 from SDPLIB plus two fixtures), at 1, 2 and 4 threads with repeated runs, the
+generic build on every SIMD path (scalar, AVX2, AVX-512) and the FMA build on AVX2 and AVX-512
+give the same final-state digest as sdpa-dd-omp `ba78286`. `SDPA_F3_CHECK` compared the 80.2 million
+SIMD-computed F3 entries of 11 SDPLIB problems with the scalar code, at both vector widths: no
+difference. To check a build on your own machine:
 
-Measured 2026-08-25 on current `main` against upstream `6eaad8d` — the commit this fork branched
-from and still its `master` — each rebuilt from its own recipe, i9-13900K (24 physical cores),
-**medians of three**, the two builds interleaved cell by cell. Both problems take the fork's
-**default** route:
+```bash
+bench/repro/repro_check.sh ./sdpa_dd mine.tsv
+python3 bench/repro/compare_digests.py bench/repro/results/ref.tsv mine.tsv
+```
 
-| | upstream, 1 thread | upstream, 24 threads | **this fork, 24 threads** | fork vs upstream |
-|---|---:|---:|---:|---:|
-| `dE4` (m=7401, routes sparse) | 49.20 s | 46.92 s — **1.05×** | **6.42 s** | **≈7.3×** |
-| `dE3` (m=6067, routes sparse since 2026-08-24) | 434.62 s | 60.80 s — 7.15× | **4.57 s** | **≈13×** |
+When you report results, record the commit of this repository and the build (generic or FMA).
+Because the results are the same, a run can be reproduced with either build, and with
+sdpa-dd-omp itself.
 
-`dE4` is the striking column: **24 cores buy upstream 4.9%**, because it routes sparse and upstream
-threads neither the sparse Schur-complement Cholesky nor its assembly. Both are threaded here.
+Why each change leaves the results unchanged, the full tables, platform support and limits:
+[doc/verification.md](doc/verification.md).
 
-Against this fork's own historical baseline, measured the same way under a fixed four-iteration
-protocol, `dE4` runs in about **6.4 s** against **46.329 s** for the unmodified fork —
-about a **7.2×** improvement.
+## Licence
 
-These are **fixed-budget comparisons, not time-to-convergence results** — neither problem converges
-at double-double precision under either tolerance tested (the shipped `epsilonStar=1e-30` and a
-relaxed `1e-20`). Raw rows and full provenance:
-[bench/dd-port3-2026-08-24/](bench/dd-port3-2026-08-24/).
+This is free software, distributed under the same terms as the work it derives from. It comes with
+**no warranty**; see the licence texts.
 
-### Small problems
+| Component | Licence | Where |
+|---|---|---|
+| SDPA sources (`sdpa_*.cpp/.h`) and the scripts in `bench/` and `tests/` | GNU GPL, version 2 or (at your option) any later version | [COPYING](COPYING) and each file's header |
+| MPLAPACK (`mplapack/`), including the new `mplapack/dd_simd.h` | 2-clause BSD | each file's header |
+| QD 2.3.23 (bundled source archive, built at configure time) | BSD-LBNL | `COPYING` inside `external/qd/download/qd-2.3.23.tar.gz` |
+| SPOOLES 2.2 (bundled source archive) | public domain | inside `external/spooles/download/` |
+| SDPLIB test problems (`SDPLIB/`): test data only, not linked into the solver | GNU GPL version 3 | [SDPLIB/LICENSE](SDPLIB/LICENSE) |
 
-Upstream scales **negatively**: 11× slower on `control1` and 3.3× slower on `truss5` at 24 threads
-than at 1. This fork's work gating keeps `control1` flat to four decimal places. Full curves in
-[BENCHMARKS.md](BENCHMARKS.md).
-
-## License
-
-GPL v2, unchanged from upstream (`COPYING`). Copyright remains with the original SDPA authors; the
-patches in this fork are contributed under the same license. Every modified or added source file
-carries an in-file, dated change notice naming its own licence: GPLv2 §2a for the SDPA sources, and
-the 2-clause BSD terms for `mplapack/`, which carries no GNU licence at all.
+As GPLv2 §2(a) requires, every source file changed here carries a dated notice naming its own
+licence; sdpa-dd-omp's checker (`bash .github/check_notices.sh .`) enforces this in CI. Copyright
+in the original code stays with the SDPA Project, Maho Nakata and the sdpa-dd-omp authors. The
+additions are contributed under the licence of the file they are in.

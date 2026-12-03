@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# MODIFIED from upstream (GPLv2 2a notice), 2026-12-01, sdpa-dd-omp-simd: the upstream README now
+# lives in README.sdpa-dd-omp.md (README.md describes this fork), so the checks read it there; doc/performance.md and
+# doc/verification.md are checked too.
 # Every relative Markdown link in the maintained documents must resolve in a fresh clone.
 #
 # WHY. README/INSTALL/BENCHMARKS cited five benchmark files under `review/artifacts/...` -- a
@@ -11,7 +14,7 @@ set -u
 LC_ALL=C; export LC_ALL
 cd "$(dirname "$0")/.." || exit 2
 
-docs="README.md INSTALL.md BENCHMARKS.md bench/README.md bench/probes/README.md bench/problems/README.md"
+docs="README.md doc/performance.md doc/verification.md README.sdpa-dd-omp.md INSTALL.md BENCHMARKS.md bench/README.md bench/probes/README.md bench/problems/README.md"
 missing=0
 checked=0
 
