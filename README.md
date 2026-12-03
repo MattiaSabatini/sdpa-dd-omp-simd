@@ -184,18 +184,20 @@ Why each change leaves the results unchanged, the full tables, platform support 
 
 ## Licence
 
-This is free software, distributed under the same terms as the work it derives from. It comes with
-**no warranty**; see the licence texts.
+This is free software, distributed under the GNU General Public License, version 3 or (at your
+option) any later version ([LICENSE](LICENSE)). It comes with **no warranty**; see the licence
+texts.
 
 | Component | Licence | Where |
 |---|---|---|
-| SDPA sources (`sdpa_*.cpp/.h`) and the scripts in `bench/` and `tests/` | GNU GPL, version 2 or (at your option) any later version | [COPYING](COPYING) and each file's header |
-| MPLAPACK (`mplapack/`), including the new `mplapack/dd_simd.h` | 2-clause BSD | each file's header |
+| Files added by this repository: `sdpa_f3simd.inc`, `mplapack/dd_simd.h`, `tests/dd_simd_check.cpp`, `bench/repro/` | GNU GPL, version 3 or (at your option) any later version | [LICENSE](LICENSE) and each file's header |
+| SDPA sources (`sdpa_*.cpp/.h`) and the other scripts in `bench/` and `tests/` | GNU GPL, version 2 or (at your option) any later version, which allows distribution under version 3 | [COPYING](COPYING) (text of version 2) and each file's header |
+| MPLAPACK (`mplapack/`) | 2-clause BSD | each file's header |
 | QD 2.3.23 (bundled source archive, built at configure time) | BSD-LBNL | `COPYING` inside `external/qd/download/qd-2.3.23.tar.gz` |
 | SPOOLES 2.2 (bundled source archive) | public domain | inside `external/spooles/download/` |
 | SDPLIB test problems (`SDPLIB/`): test data only, not linked into the solver | GNU GPL version 3 | [SDPLIB/LICENSE](SDPLIB/LICENSE) |
 
 As GPLv2 §2(a) requires, every source file changed here carries a dated notice naming its own
 licence; sdpa-dd-omp's checker (`bash .github/check_notices.sh .`) enforces this in CI. Copyright
-in the original code stays with the SDPA Project, Maho Nakata and the sdpa-dd-omp authors. The
-additions are contributed under the licence of the file they are in.
+in the original code stays with the SDPA Project, Maho Nakata and the sdpa-dd-omp authors.
+Changes to existing files are contributed under the licence of the file they are in.

@@ -1,9 +1,9 @@
 /* dd_simd_check.cpp -- the dd_simd kernels against QD's scalar dd_real statements, bit
    for bit.  A test, not part of the solver build.
 
-   Copyright (c) 2026 Mattia Sabatini.  Offered under the GNU General Public License version 2
-   or later, as the SDPA sources this fork's tests exercise are. */
-/* NEW FILE (GPLv2 or later), 2026-12-02, sdpa-dd-omp-simd: no upstream file corresponds to it.
+   Copyright (c) 2026 Mattia Sabatini.  Offered under the GNU General Public License version 3
+   or later; see LICENSE. */
+/* NEW FILE (GPLv3 or later), 2026-12-02, sdpa-dd-omp-simd: no upstream file corresponds to it.
 
    Build (after make, against the bundled QD the solver uses):
      g++ -O2 -ffp-contract=off -I mplapack -I external/i/QD/include tests/dd_simd_check.cpp \
