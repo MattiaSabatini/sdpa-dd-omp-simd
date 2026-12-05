@@ -8,9 +8,9 @@ checked, and how to check it on your own machine.
 
 ## Why each change leaves the results unchanged
 
-No change alters the order in which anything is accumulated, and the threading is exactly that of
-sdpa-dd-omp. Each SIMD lane repeats QD's scalar sequence of operations on one independent
-element; nothing is summed across lanes.
+No change alters the order in which anything is accumulated. Each SIMD lane repeats QD's scalar
+sequence of operations on one independent element, and each thread added beyond sdpa-dd-omp
+computes whole elements or whole blocks; nothing is summed across lanes or threads.
 
 | # | Change | Why the result cannot change |
 |---|---|---|
@@ -25,6 +25,16 @@ element; nothing is summed across lanes.
 
 Commit 9 adds a CI step that compares with the reference final states, and commit 10 this
 documentation and the measured results; neither changes code.
+
+A later commit threads a part that sdpa-dd-omp runs on one thread:
+
+| Change | Why the result cannot change |
+|---|---|
+| Step-length eigenvalues: each (side, block) pair on its own thread (`StepLength::computeStepLength`) | Each block runs the serial operations of `Jal::getMinEigen` in workspaces of its own; the minimum over the blocks is taken afterwards in the original block order |
+
+The [battery](#the-reproducibility-battery) was rerun on the threaded code: the same digests on
+the generic build at every SIMD level and on the FMA build at AVX2 and AVX-512 (raw rows in
+[`bench/repro/results/threading/`](../bench/repro/results/threading/)).
 
 The argument assumes that no binary64 product overflows, or underflows into the subnormal range.
 That is far from the magnitudes an SDP produces, but it is an assumption.

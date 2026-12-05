@@ -147,9 +147,10 @@ result:
 - Dense F3 Schur-complement entries computed four at a time with AVX2.
 - AVX-512 versions of the Cholesky kernels.
 - Dense F3 entries computed eight at a time with AVX-512.
+- Step-length eigenvalues computed on several threads, one (side, block) pair per thread.
 
 All SIMD code is chosen at run time, so one binary runs on any x86-64 CPU. The accumulation
-order and the threading are exactly those of sdpa-dd-omp.
+order is exactly that of sdpa-dd-omp; the parts threaded beyond it never split a sum.
 
 ## Results
 
@@ -167,6 +168,10 @@ rows are the same binary with `SDPA_SIMD=2`, which is what a CPU without AVX-512
 Speed-ups are relative to sdpa-dd-omp. nakatamaho/sdpa-dd is not reproducible when threaded: its
 iteration count and final objective change from run to run. Details, the FMA build with AVX2, the
 effect of each commit and the AVX-512 measurements: [doc/performance.md](doc/performance.md).
+
+The table was measured before the step-length eigenvalues were threaded; that change gains a
+further 1.03–1.29× on full solves at 4 threads
+([measurements](doc/performance.md#threaded-step-length-eigenvalues)).
 
 ## Reproducibility
 

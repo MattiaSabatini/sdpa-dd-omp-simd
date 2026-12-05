@@ -13,10 +13,11 @@ round and reports medians or minima. To measure on your own machine, use
 
 ## Full solves, 4 threads
 
-Commit 8 (the final code), three interleaved rounds per solver and problem; median wall time, with
-the speed-up relative to sdpa-dd-omp. The AVX2 rows are the same binary run with `SDPA_SIMD=2`,
-which is what a CPU without AVX-512 runs. With the bundled `param.sdpa` (`epsilonStar = 1e-30`)
-these problems stop at `pFEAS`, so this is a fixed-tolerance comparison:
+Commit 8 (the SIMD code, before the threading [below](#threaded-step-length-eigenvalues)), three
+interleaved rounds per solver and problem; median wall time, with the speed-up relative to
+sdpa-dd-omp. The AVX2 rows are the same binary run with `SDPA_SIMD=2`, which is what a CPU without
+AVX-512 runs. With the bundled `param.sdpa` (`epsilonStar = 1e-30`) these problems stop at
+`pFEAS`, so this is a fixed-tolerance comparison:
 
 | Solver | theta2 (m = 498) | truss8 (m = 496) | theta3 (m = 1106) |
 |---|---:|---:|---:|
@@ -91,6 +92,27 @@ dominates (truss8 at 1 thread), and theta3 shows its effect more clearly in the 
 above. The runs were made on 2026-12-02 with builds whose machine instructions are identical to
 those of these commits (only symbol names and addresses differ). Raw rows:
 [`per_commit.tsv`](../bench/repro/results/per_commit.tsv).
+
+## Threaded step-length eigenvalues
+
+Measured on 2026-12-05, same machine, GCC 9.4, the generic build at its default level (AVX-512).
+*Before* is the code documented above, *after* the code with the threading. Four threads, one per
+physical core (`taskset -c 0,2,4,6`, `OMP_PLACES={0},{2},{4},{6}`), 15 interleaved rounds, minimum
+wall time; the phase times are SDPA's own timers from the output file, minimum over the rounds:
+
+| Problem | SDP blocks | Full solve, before | after | Speed-up | Eigenvalues, before → after | Cholesky, before → after |
+|---|---|---:|---:|---:|---:|---:|
+| truss5 | 34 blocks | 0.82 s | 0.63 s | **1.29×** | 0.24 → 0.07 s | 0.12 → 0.12 s |
+| truss8 | 34 blocks | 4.18 s | 3.77 s | **1.11×** | 0.83 → 0.27 s | 1.03 → 1.03 s |
+| mcp124-1 | 1 block | 1.06 s | 0.89 s | **1.19×** | 0.46 → 0.29 s | 0.03 → 0.03 s |
+| theta2 | 1 block | 2.57 s | 2.32 s | **1.11×** | 0.44 → 0.29 s | 1.00 → 0.94 s |
+| control2 | 2 blocks | 0.23 s | 0.18 s | **1.27×** | 0.04 → 0.02 s | 0.02 → 0.01 s |
+| theta3 | 1 block | 18.59 s | 17.97 s | **1.03×** | 0.93 → 0.59 s | 12.19 → 12.08 s |
+
+The eigenvalues gain most where there are many blocks to share out (`truss5`, `truss8`); with one
+block only the primal and the dual side run side by side. The Cholesky phase, whose code did not
+change, stays within the noise. Raw rows:
+[`threading/phases.tsv`](../bench/repro/results/threading/phases.tsv).
 
 ## Where the gain comes from, and where it stops
 
