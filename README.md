@@ -17,6 +17,12 @@ vector lane repeats QD's scalar double-double operations on its own element, so 
 changes. Dense moment relaxations, whose constraint coefficients are almost all ±1, gain the
 most.
 
+The sibling repositories [sdpa-qd-omp-simd](https://github.com/MattiaSabatini/sdpa-qd-omp-simd)
+and [sdpa-gmp-omp-inline](https://github.com/MattiaSabatini/sdpa-gmp-omp-inline) do the same for
+the quad-double solver, with SIMD kernels, and for the arbitrary-precision solver, with inline
+exact GMP kernels: an `mpf` number is a run of limbs linked by carries, so there the gain comes
+from inlining the arithmetic instead.
+
 ## Lineage
 
 | | Repository | What it adds |
