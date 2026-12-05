@@ -5,6 +5,10 @@ message: >-
 title: "sdpa-dd-omp-simd: a faster build of the double-double SDP solver SDPA-DD"
 type: software
 authors:
+  - family-names: Nakata
+    given-names: Maho
+  - family-names: Zheng
+    given-names: Zechuan
   - family-names: Sabatini
     given-names: Mattia
     affiliation: "University of Padova"
