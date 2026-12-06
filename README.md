@@ -151,6 +151,9 @@ result:
 - Step-length eigenvalues computed on several threads, one (side, block) pair per thread.
 - Cholesky trailing update (`Rgemm`) computed by register tiles of 4 rows × 4 columns with AVX2.
 
+The last two items are new in `v7.1.3-omp.4-simd.2` (2026-12-06); the others were in
+`v7.1.3-omp.4-simd.1` (2026-12-03).
+
 All SIMD code is chosen at run time, so one binary runs on any x86-64 CPU. The accumulation
 order is exactly that of sdpa-dd-omp; the parts threaded beyond it never split a sum.
 
