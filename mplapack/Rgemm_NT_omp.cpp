@@ -36,6 +36,68 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+#include <algorithm>
+#include <cstdlib>
+#include <vector>
+
+#if DD_SIMD_HAVE_AVX2
+/* MODIFIED from upstream (BSD 2-clause), 2026-12-06: the main loop below, computed by
+   register tiles of 4 rows x 4 columns (dd_simd::gemm_nt_tile_avx2).  Every element of C gets
+   the same operations in the same order as in the loop below -- the same temp = alpha * B,
+   the same zero test, the axpy statement for l = 0, 1, ..., k-1 -- so the result is the same;
+   only the order in which DIFFERENT elements are visited changes.  Rows that do not fill a
+   tile run the scalar statement, which gives the same result as the vector one. */
+static void Rgemm_NT_tiled(mplapackint m, mplapackint n, mplapackint k, const dd_real &alpha, const dd_real *A, mplapackint lda, const dd_real *B, mplapackint ldb, dd_real *C, mplapackint ldc) {
+    std::vector<double> T(2 * (size_t)n * k);
+    std::vector<unsigned char> M((size_t)n * k);
+    const long tiles = m / 4;
+#ifdef _OPENMP
+#pragma omp parallel if ((double)m * (double)n * (double)k >= MPLAPACK_OMP_MIN_GEMM_WORK && m >= 64 && !omp_in_parallel())
+#endif
+    {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (mplapackint l = 0; l < k; l++) {
+            for (mplapackint c = 0; c < n; c++) {
+                const dd_real &b = B[c + l * ldb];
+                M[c + l * n] = (b != 0.0);
+                const dd_real t = alpha * b;
+                T[2 * (c + l * n)] = t.x[0];
+                T[2 * (c + l * n) + 1] = t.x[1];
+            }
+        }
+        std::vector<double> Ap(8 * (size_t)k);
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (long it = 0; it < tiles; it++) {
+            const long i0 = 4 * it;
+            for (mplapackint l = 0; l < k; l++) {
+                for (int r = 0; r < 4; r++) {
+                    Ap[8 * l + r] = A[i0 + r + l * lda].x[0];
+                    Ap[8 * l + 4 + r] = A[i0 + r + l * lda].x[1];
+                }
+            }
+            for (mplapackint c0 = 0; c0 < n; c0 += 4)
+                dd_simd::gemm_nt_tile_avx2(k, Ap.data(), T.data() + 2 * c0, M.data() + c0, n, C + i0 + c0 * ldc, ldc, (int)std::min((mplapackint)4, n - c0));
+        }
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (mplapackint i = 4 * tiles; i < m; i++) {
+            for (mplapackint c = 0; c < n; c++) {
+                for (mplapackint l = 0; l < k; l++) {
+                    if (M[c + l * n]) {
+                        const dd_real t(T[2 * (c + l * n)], T[2 * (c + l * n) + 1]);
+                        C[i + c * ldc] += t * A[i + l * lda];
+                    }
+                }
+            }
+        }
+    }
+}
+#endif
 
 void Rgemm_NT_omp(mplapackint m, mplapackint n, mplapackint k, dd_real alpha, dd_real *A, mplapackint lda, dd_real *B, mplapackint ldb, dd_real beta, dd_real *C, mplapackint ldc) {
     // Form  C := alpha*A*B' + beta*C.
@@ -53,6 +115,15 @@ void Rgemm_NT_omp(mplapackint m, mplapackint n, mplapackint k, dd_real alpha, dd
         }
     }
 // main loop
+#if DD_SIMD_HAVE_AVX2
+    // Tiles pay off once the l loop is long enough to amortise packing A and forming T.
+    // SDPA_GEMM_TILES=0 keeps the loop below (same results, for comparisons).
+    static const bool tiles = !(std::getenv("SDPA_GEMM_TILES") != NULL && std::getenv("SDPA_GEMM_TILES")[0] == '0');
+    if (tiles && m >= 64 && n >= 4 && k >= 128 && dd_simd::enabled()) {
+        Rgemm_NT_tiled(m, n, k, alpha, A, lda, B, ldb, C, ldc);
+        return;
+    }
+#endif
 #ifdef _OPENMP
 #pragma omp parallel for private(i, j, l, temp) if ((double)m * (double)n * (double)k >= MPLAPACK_OMP_MIN_GEMM_WORK && n >= MPLAPACK_OMP_MIN_GEMM_WIDTH && !omp_in_parallel()) num_threads(omp_get_max_threads() < (int)n ? omp_get_max_threads() : (int)n)
 #endif

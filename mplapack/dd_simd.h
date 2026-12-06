@@ -207,6 +207,68 @@ __attribute__((target("avx2,fma"), optimize("fp-contract=off"), unused, noinline
         B[i] = temp * B[i];
 }
 
+/* Added 2026-12-06: register tile of the Rgemm_NT update, for 4 rows and up to 4 columns,
+
+        C(r, c) += T(c, l) * A(r, l)      for l = 0, 1, ..., k-1 with M(c, l) != 0
+
+   with T(c, l) = alpha * B(c, l) computed by the caller exactly as Rgemm_NT_omp's loop
+   computes its "temp", and M(c, l) = (B(c, l) != 0).  Ap holds the 4 rows of A packed per l
+   (4 high words, then 4 low words); T and M are stored per l with leading dimension ldt.
+
+   Each element of C is updated with the operations of axpy_avx2, in the same order of l, so
+   the result is the same as that loop's.  The difference is where C lives: here the 4 x 4
+   block stays in registers for the whole l loop, instead of being loaded and stored once per
+   l, and each A value is loaded once for 4 columns. */
+__attribute__((target("avx2,fma"), optimize("fp-contract=off"), unused, noinline)) static void gemm_nt_tile_avx2(long k, const double *Ap, const double *T, const unsigned char *M, long ldt, dd_real *C, long ldc, int nr) {
+    __m256d ch[4], cl[4];
+    #pragma GCC unroll 4
+    for (int c = 0; c < 4; c++) {
+        if (c < nr) {
+            const double *pc = C[c * ldc].x;
+            const __m256d c01 = _mm256_loadu_pd(pc), c23 = _mm256_loadu_pd(pc + 4);
+            ch[c] = _mm256_permute4x64_pd(_mm256_unpacklo_pd(c01, c23), 0xd8);
+            cl[c] = _mm256_permute4x64_pd(_mm256_unpackhi_pd(c01, c23), 0xd8);
+        } else {
+            ch[c] = cl[c] = _mm256_setzero_pd();
+        }
+    }
+    for (long l = 0; l < k; l++) {
+        const __m256d ah = _mm256_loadu_pd(Ap + 8 * l), al = _mm256_loadu_pd(Ap + 8 * l + 4);
+        const double *t = T + 2 * l * ldt;
+        const unsigned char *mk = M + l * ldt;
+        #pragma GCC unroll 4
+        for (int c = 0; c < 4; c++) {
+            if (c < nr && mk[c]) {
+                // P = temp * A[r]   (QD sloppy dd*dd; a = temp, b = A[r])
+                const __m256d th = _mm256_broadcast_sd(t + 2 * c), tl = _mm256_broadcast_sd(t + 2 * c + 1);
+                const __m256d p1 = _mm256_mul_pd(th, ah);
+                __m256d p2 = _mm256_fmsub_pd(th, ah, p1);                         // exact err of th*ah
+                const __m256d cross = _mm256_add_pd(_mm256_mul_pd(th, al),         // a0*b1
+                                                    _mm256_mul_pd(tl, ah));        // + a1*b0
+                p2 = _mm256_add_pd(p2, cross);
+                const __m256d ph = _mm256_add_pd(p1, p2);                         // quick_two_sum
+                const __m256d pl = _mm256_sub_pd(p2, _mm256_sub_pd(ph, p1));
+                // C += P   (QD sloppy +=; x = C, a = P)
+                const __m256d s1 = _mm256_add_pd(ch[c], ph);                      // two_sum(x0, a0)
+                const __m256d bb = _mm256_sub_pd(s1, ch[c]);
+                __m256d e = _mm256_add_pd(_mm256_sub_pd(ch[c], _mm256_sub_pd(s1, bb)), _mm256_sub_pd(ph, bb));
+                e = _mm256_add_pd(e, cl[c]);                                      // e += x1
+                e = _mm256_add_pd(e, pl);                                         // e += a1
+                const __m256d rh = _mm256_add_pd(s1, e);                          // quick_two_sum
+                cl[c] = _mm256_sub_pd(e, _mm256_sub_pd(rh, s1));
+                ch[c] = rh;
+            }
+        }
+    }
+    #pragma GCC unroll 4
+    for (int c = 0; c < nr; c++) {
+        double *pc = C[c * ldc].x;
+        const __m256d lo_pair = _mm256_unpacklo_pd(ch[c], cl[c]), hi_pair = _mm256_unpackhi_pd(ch[c], cl[c]);
+        _mm256_storeu_pd(pc, _mm256_permute2f128_pd(lo_pair, hi_pair, 0x20));
+        _mm256_storeu_pd(pc + 4, _mm256_permute2f128_pd(lo_pair, hi_pair, 0x31));
+    }
+}
+
 /* Added 2026-12-02: eight-lane AVX-512F versions of the three kernels above. Each lane runs
    the same binary64 sequence as the AVX2 lanes (and hence as QD's scalar code); only the
    vector width and the (de)interleaving shuffles differ. */

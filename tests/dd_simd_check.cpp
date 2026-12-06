@@ -17,7 +17,9 @@
    sloppy dd_real arithmetic: zero components, signed zeros, sums that cancel exactly, small
    integers, mixed magnitudes, infinities and NaN.  The output must equal the scalar loop's
    in every bit, with one exception: IEEE 754 does not fix which NaN an operation on two NaNs
-   returns, so any NaN matches any NaN.  A self-test first proves that a one-ulp change in the
+   returns, so any NaN matches any NaN.  The 4 x nr register tile of Rgemm_NT_omp (added
+   2026-12-06) is compared the same way with the scalar statement it replaces, on every
+   k in 1..40 and nr in 1..4, with zero entries of B skipped.  A self-test first proves that a one-ulp change in the
    low component is detected.  Exit status 0 only if every case agrees. */
 #include <qd/dd_real.h>
 #include "dd_simd.h"
@@ -118,6 +120,41 @@ int main() {
         for (long i = 0; i < m; i++) want[i] = temp * want[i];
         check("scale", m, got, want);
     }
+#if DD_SIMD_HAVE_AVX2
+    // Added 2026-12-06: the 4 x nr register tile of Rgemm_NT_omp against the scalar statement
+    // C[i + c*ldc] += t(l, c) * A(i, l) for l = 0, 1, ..., k-1, skipping the zero entries of B.
+    if (level >= 2) {
+        for (int rep = 0; rep < 4000; ++rep) {
+            const long k = 1 + rep % 40, ldc = 4 + I(0, 3), ldt = 4 + I(0, 2);
+            const int nr = 1 + rep % 4;
+            std::vector<dd_real> A(4 * k), C(ldc * 4);
+            std::vector<double> Ap(8 * k), T(2 * ldt * k);
+            std::vector<unsigned char> M(ldt * k);
+            for (long l = 0; l < k; l++) {
+                for (int r = 0; r < 4; r++) {
+                    A[r + 4 * l] = draw();
+                    Ap[8 * l + r] = A[r + 4 * l].x[0];
+                    Ap[8 * l + 4 + r] = A[r + 4 * l].x[1];
+                }
+                for (long c = 0; c < ldt; c++) {
+                    const dd_real t = draw();
+                    M[c + l * ldt] = I(0, 4) != 0;
+                    T[2 * (c + l * ldt)] = t.x[0];
+                    T[2 * (c + l * ldt) + 1] = t.x[1];
+                }
+            }
+            for (auto &x : C) x = draw();
+            std::vector<dd_real> got = C, want = C;
+            dd_simd::gemm_nt_tile_avx2(k, Ap.data(), T.data(), M.data(), ldt, got.data(), ldc, nr);
+            for (int c = 0; c < nr; c++)
+                for (long l = 0; l < k; l++)
+                    if (M[c + l * ldt])
+                        for (int r = 0; r < 4; r++)
+                            want[r + c * ldc] += dd_real(T[2 * (c + l * ldt)], T[2 * (c + l * ldt) + 1]) * A[r + 4 * l];
+            check("gemm_nt_tile", ldc * 4, got, want);
+        }
+    }
+#endif
     std::printf("%ld cases, %ld different\n", cases, failures);
     return failures != 0;
 }

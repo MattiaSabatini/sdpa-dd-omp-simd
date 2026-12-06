@@ -130,6 +130,7 @@ cores; more threads were slower in our tests. Optional environment variables:
 |---|---|
 | `SDPA_SIMD=0` | Use the original scalar loops (same results, slower) |
 | `SDPA_SIMD=2` | Use AVX2 at most, even on an AVX-512 CPU |
+| `SDPA_GEMM_TILES=0` | Compute the Cholesky trailing update one column at a time, without register tiles (same results, slower) |
 | `SDPA_STATE_DIGEST=1` | Print a 64-bit hash of every bit of the final iterate, to compare runs and builds |
 | `SDPA_F3_CHECK=1` | Recompute every SIMD-computed F3 entry with the scalar code and abort on any difference (slow; for testing) |
 
@@ -148,6 +149,7 @@ result:
 - AVX-512 versions of the Cholesky kernels.
 - Dense F3 entries computed eight at a time with AVX-512.
 - Step-length eigenvalues computed on several threads, one (side, block) pair per thread.
+- Cholesky trailing update (`Rgemm`) computed by register tiles of 4 rows × 4 columns with AVX2.
 
 All SIMD code is chosen at run time, so one binary runs on any x86-64 CPU. The accumulation
 order is exactly that of sdpa-dd-omp; the parts threaded beyond it never split a sum.
@@ -171,7 +173,9 @@ effect of each commit and the AVX-512 measurements: [doc/performance.md](doc/per
 
 The table was measured before the step-length eigenvalues were threaded; that change gains a
 further 1.03–1.29× on full solves at 4 threads
-([measurements](doc/performance.md#threaded-step-length-eigenvalues)).
+([measurements](doc/performance.md#threaded-step-length-eigenvalues)). The register tiles in the
+Cholesky update gain another 1.05–1.06× on theta3 and theta4
+([measurements](doc/performance.md#register-tiles-in-the-cholesky-update)).
 
 ## Reproducibility
 

@@ -114,6 +114,32 @@ block only the primal and the dual side run side by side. The Cholesky phase, wh
 change, stays within the noise. Raw rows:
 [`threading/phases.tsv`](../bench/repro/results/threading/phases.tsv).
 
+## Register tiles in the Cholesky update
+
+The trailing update of the blocked Cholesky (`Rgemm_NT_omp`) used to run one column at a time:
+for every column and every `l`, one dd axpy over the whole column, which reads and writes the
+column again for each `l`. It now keeps a tile of 4 rows × 4 columns in AVX2 registers for the
+whole `l` loop, with the rows of `A` packed once per tile. Each element still receives the same
+operations in the same order, so the results do not change; `SDPA_GEMM_TILES=0` turns the tiles
+off. An AVX-512 tile of 8 rows was also tried and was slower than the AVX2 tile on this laptop,
+whose AVX-512 runs on one fused unit at a lower clock.
+
+On the update sequence of a Cholesky factorisation of order 3687 (block 64, 4 threads), the tiles
+take 4.97 s against 7.15 s for the AVX-512 axpy: 1.44×. Full solves, measured on 2026-12-06 with
+the generic build at its default level (AVX-512), the same binary with `SDPA_GEMM_TILES=0`
+(*before*) and without it (*after*), four threads (`taskset -c 0,2,4,6`), runs interleaved in the
+order before, after, after, before, two rounds, minimum wall time and SDPA's own phase timers:
+
+| Problem | Full solve, before | after | Speed-up | Cholesky, before → after |
+|---|---:|---:|---:|---:|
+| theta2 (m = 498) | 2.67 s | 2.65 s | 1.01× | 1.10 → 1.10 s |
+| theta3 (m = 1106) | 17.57 s | 16.72 s | **1.05×** | 11.92 → 11.36 s |
+| theta4 (m = 1949) | 73.61 s | 69.64 s | **1.06×** | 61.24 → 56.79 s |
+
+The gain grows with the order of the Schur matrix; at m = 498 the update is too short to show it.
+The timings of single runs varied by up to 2× on this laptop, so only the minima are compared.
+Raw rows: [`tiles/phases.tsv`](../bench/repro/results/tiles/phases.tsv).
+
 ## Where the gain comes from, and where it stops
 
 - The changes target the two regions that dominate dense problems: the Schur-complement
