@@ -35,3 +35,11 @@ medians.
 |---|---|
 | `threading/phases.tsv` | Full solves at 4 threads, one per physical core, 15 interleaved rounds of the code before (`before`) and after (`after`) the threading: build, problem, round, total seconds, eigenvalue seconds, Cholesky seconds (SDPA's timers) |
 | `threading/battery-generic-scalar.tsv`, `-avx2`, `-avx512`, `threading/battery-fma-avx2.tsv`, `-avx512` | Battery of the threaded code: generic build with `SDPA_SIMD=0`, `SDPA_SIMD=2` and at its default level, FMA build with `SDPA_SIMD=2` and at its default level; all 13/13 give the digests of `ref.tsv` |
+
+`tiles/` (2026-12-06 and 2026-12-07, same machine, GCC 9.4) belongs to the register tiles in
+the Cholesky update:
+
+| File | What it holds |
+|---|---|
+| `tiles/phases.tsv` | Full solves at 4 threads, one binary run with `SDPA_GEMM_TILES=0` (`before`) and without it (`after`), in the order before, after, after, before per round: build, problem, round, total seconds, Cholesky seconds, `Make bMat` seconds (SDPA's timers), final-state digest |
+| `tiles/battery-avx512.tsv`, `tiles/battery-avx2.tsv` | Battery of the code with the tiles, at its default level and with `SDPA_SIMD=2`; all 13/13 give the digests of `ref.tsv` |

@@ -36,6 +36,16 @@ The [battery](#the-reproducibility-battery) was rerun on the threaded code: the 
 the generic build at every SIMD level and on the FMA build at AVX2 and AVX-512 (raw rows in
 [`bench/repro/results/threading/`](../bench/repro/results/threading/)).
 
+A later change computes the Cholesky trailing update (`Rgemm_NT_omp`) by register tiles:
+
+| Change | Why the result cannot change |
+|---|---|
+| Register tiles of 4 rows × 4 columns kept in AVX2 registers for the whole `l` loop; `alpha*B` formed once per entry, with the same zero test on `B` | Every element of C receives `C += (alpha*B[j,l])*A[i,l]` for l = 0, 1, …, k−1, in that order, each by the lane operations of the axpy kernel of 4; only the loads and stores of C between two values of `l` are gone. Rows left over after the last whole tile use the scalar statement |
+
+`SDPA_GEMM_TILES=0` keeps the column-by-column loop, so one binary can compare the two. The
+battery gives the digests of `ref.tsv` with the tiles, at the default level and with
+`SDPA_SIMD=2` (raw rows in [`bench/repro/results/tiles/`](../bench/repro/results/tiles/)).
+
 The argument assumes that no binary64 product overflows, or underflows into the subnormal range.
 That is far from the magnitudes an SDP produces, but it is an assumption.
 
@@ -90,7 +100,9 @@ licence-notice checker. Four steps are added:
   kernels, and must give the same `truss5` digest as the default build.
 - **SIMD kernel test.** `tests/dd_simd_check.cpp` runs the Cholesky kernels of
   `mplapack/dd_simd.h` on 60,000 cases per path (every length 0..49, with zeros, signed
-  zeros, exact cancellations, infinities and NaN) and requires the bits of QD's scalar
+  zeros, exact cancellations, infinities and NaN), plus 4,000 cases of the register tile on
+  the AVX2 and AVX-512 paths (every k in 1..40 and tile width 1..4, with zero entries of B
+  skipped), and requires the bits of QD's scalar
   statements, at the runner's widest path, with `SDPA_SIMD=2` and with `SDPA_SIMD=0`, against
   the bundled QD of the default build and of the FMA build.
 - **SIMD F3 check.** `qap5` and `mcp124-1` run with `SDPA_F3_CHECK=1`, at the runner's widest

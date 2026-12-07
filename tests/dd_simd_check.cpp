@@ -19,8 +19,9 @@
    in every bit, with one exception: IEEE 754 does not fix which NaN an operation on two NaNs
    returns, so any NaN matches any NaN.  The 4 x nr register tile of Rgemm_NT_omp (added
    2026-12-06) is compared the same way with the scalar statement it replaces, on every
-   k in 1..40 and nr in 1..4, with zero entries of B skipped.  A self-test first proves that a one-ulp change in the
-   low component is detected.  Exit status 0 only if every case agrees. */
+   k in 1..40 and nr in 1..4, with zero entries of B skipped.  A self-test first proves that
+   a one-ulp change in the low component is detected.  Exit status 0 only if every case
+   agrees. */
 #include <qd/dd_real.h>
 #include "dd_simd.h"
 #include <cmath>
