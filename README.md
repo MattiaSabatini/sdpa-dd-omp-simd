@@ -23,6 +23,11 @@ the quad-double and the arbitrary-precision (GMP) solvers. The quad-double one u
 kernels, as this one does; the GMP one cannot, because GMP numbers have no fixed size, so it
 inlines GMP's arithmetic instead.
 
+[sdpa-dd-omp-simd-cuda](https://github.com/MattiaSabatini/sdpa-dd-omp-simd-cuda) is this solver
+with optional support for NVIDIA GPUs: the dense Cholesky factorisations can be shared between
+the CPU and the GPU, which is used only when it measures at least as fast as the CPU. On the one
+GPU tested so far, a laptop GeForce MX350, it gave no clear gain.
+
 ## Lineage
 
 | | Repository | What it adds |
