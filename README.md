@@ -7,9 +7,8 @@ the same optimal values as the original [nakatamaho/sdpa-dd](https://github.com/
 but not identical iterates: the original's threaded runs change from run to run in the last
 digits.
 
-On full solves of SDPLIB problems it is **2.2–3.0×** faster than sdpa-dd-omp on CPUs with AVX2
-and **2.6–3.6×** on CPUs with AVX-512, and up to **4.6×** with the FMA build. The gain grows with
-problem size.
+In the [published full-solve comparison](#results), the fastest measured build (AVX-512 with FMA) was **3.0–4.6×**
+as fast as sdpa-dd-omp on the three SDPLIB instances below.
 
 The speed comes from SIMD (AVX2 and AVX-512) kernels for the two regions that dominate dense
 problems: the Schur-complement assembly (formula F3) and the dense Cholesky factorisation. Each
@@ -141,90 +140,16 @@ cores; more threads were slower in our tests. Optional environment variables:
 
 ## Changes
 
-On top of sdpa-dd-omp `ba78286`; the source explains, next to each change, why it cannot alter a
-result:
+Compared with sdpa-dd-omp `ba78286`, this fork adds:
 
-- `SDPA_STATE_DIGEST` and a reproducibility battery in [`bench/repro/`](bench/repro/).
-- Bug fix: keep `-ffp-contract=off` when flags are overridden at make time; configure passes
-  target flags such as `-mfma` to the bundled QD.
-- Exact shortcut in `calF3` for ±1 constraint coefficients.
-- AVX2 kernel for the double-double axpy in the Cholesky updates (`Rgemm`, `Rsyrk`).
-- AVX2 kernels for the Cholesky panel solve (`Rtrsm`).
-- Dense F3 Schur-complement entries computed four at a time with AVX2.
-- AVX-512 versions of the Cholesky kernels.
-- Dense F3 entries computed eight at a time with AVX-512.
-- Step-length eigenvalues computed on several threads, one (side, block) pair per thread.
-- Cholesky trailing update (`Rgemm`) computed by register tiles of 4 rows × 4 columns with AVX2.
-
-The last two items are new in `v7.1.3-omp.4-simd.2` (2026-12-06); the others were in
-`v7.1.3-omp.4-simd.1` (2026-12-03).
-
-All SIMD code is chosen at run time, so one binary runs on any x86-64 CPU. The accumulation
-order is exactly that of sdpa-dd-omp; the parts threaded beyond it never split a sum.
+- **Schur-complement assembly:** compute independent F3 entries in SIMD lanes, group them by sparse length and handle coefficients of ±1 without a general multiplication.
+- **Dense Cholesky:** pack coefficients for tiled matrix updates, including partial row tiles, and vectorise triangular panel solves.
+- **Other solver steps:** vectorise unit-stride forward substitution and compute independent step-length eigenvalues in parallel.
+- **Reproducibility:** preserve the scalar accumulation order for each result, select SIMD at run time, and compare final iterates against the OpenMP reference using `SDPA_STATE_DIGEST`.
 
 ## Results
 
-### Additional gains on the QRNG workstation (2026-12-11)
-
-Compared with `ea5ab87`, the solver groups independent SIMD F3 entries by sparse
-length, packs Cholesky update coefficients in four-column panels, and uses the
-existing double-double SIMD subtraction kernel in forward substitution. Each
-output element accumulates its terms in the same order as before.
-
-On a 763-variable NPA instance (blocks `-40, 83`), both builds reached
-`pdOPT` in 35 iterations with final-state digest `4f603b2b99054436`.
-Times below are solver process wall times with the SDP input already generated.
-
-| OpenMP threads | Baseline `ea5ab87` | Updated solver | Time saved |
-|---:|---:|---:|---:|
-| 1 | 2.823 s | 2.614 s | 7.4% |
-| 4 | 0.934 s | 0.867 s | 7.2% |
-| 8 | 0.613 s | 0.569 s | 7.2% |
-| 16 | 0.732 s | 0.700 s | 4.5% |
-
-Both binaries used GCC 9.4 and the FMA build on an Intel Core i9-13900K.
-Each cell is the median of four alternating pairs after one warm-up pair.
-Runs used one thread per performance core up to eight, adding eight efficiency
-cores for the 16-thread measurement. Eight threads gave the shortest NPA time.
-
-Across 15 inputs (the 13 reproducibility cases, NPA and `theta3`) and four
-thread counts, all 60 comparisons matched on final-state digest, iteration
-count, phase, printed objectives and feasibility errors. Speed varied by input:
-at one thread, 10 cases had a lower median and five had a higher median
-(0.24–0.42% slower). Four pairs give limited resolution for these small
-differences. See the [complete timing table](bench/repro/results/qrng-scaling.tsv)
-for both medians and the number of pairs won by the updated solver.
-
-### Partial row tiles in the Cholesky update
-
-The tiled AVX2 update now handles its final one to three rows in the same
-OpenMP loop as full tiles. Unused lanes repeat a valid row; only real rows
-are written back. The per-element reduction order is unchanged.
-
-On QRNG (i9-13900K, GCC 9.4, FMA, pinned P-cores), the 763-variable NPA
-solve took the following median wall times against `d9543dd`. Five
-alternating pairs followed one warm-up pair; times exclude model generation.
-
-| Threads | Previous | Row-tail update | Time saved |
-|---:|---:|---:|---:|
-| 1 | 2.613 s | 2.551 s | 2.4% |
-| 2 | 1.463 s | 1.412 s | 3.5% |
-| 4 | 0.862 s | 0.837 s | 2.9% |
-| 8 | 0.563 s | 0.534 s | 5.3% |
-
-Both binaries reached `pdOPT` in 35 iterations, with identical objectives,
-feasibility errors and final-state digest `4f603b2b99054436`. The updated
-binary won all 20 pairs. At eight threads the six-iteration theta3 and theta4
-runs took 5.3% and 4.7% less time. On arch0, control4 and gpp100 differences
-were small and not consistently favourable. See the [complete paired
-medians](bench/repro/results/qrng-row-tail.tsv); negative changes mean less
-time. All 13 reproducibility fixtures matched their reference digests. The
-new kernel regression checks both DD words and column padding.
-
-### Earlier SDPLIB benchmarks
-
-Full solves at 4 threads, median of 3 interleaved runs, Intel Core i7-1065G7 (AVX-512). The AVX2
-rows are the same binary with `SDPA_SIMD=2`, which is what a CPU without AVX-512 runs:
+The table compares **wall time for complete SDPLIB solves**, not individual kernels. These are historical measurements on an Intel Core i7-1065G7 (median of three interleaved runs, four threads). The factors in parentheses are relative to sdpa-dd-omp `ba78286`, not to the original DD solver.
 
 | Solver | theta2 (m = 498) | truss8 (m = 496) | theta3 (m = 1106) |
 |---|---:|---:|---:|
@@ -234,15 +159,11 @@ rows are the same binary with `SDPA_SIMD=2`, which is what a CPU without AVX-512
 | **sdpa-dd-omp-simd**, generic build, AVX-512 | **2.20 s (2.89×)** | **3.68 s (2.62×)** | **18.71 s (3.55×)** |
 | **sdpa-dd-omp-simd**, FMA build, AVX-512 | **1.81 s (3.51×)** | **3.24 s (2.97×)** | **14.40 s (4.61×)** |
 
-Speed-ups are relative to sdpa-dd-omp. nakatamaho/sdpa-dd is not reproducible when threaded: its
-iteration count and final objective change from run to run. Details, the FMA build with AVX2, the
-effect of each commit and the AVX-512 measurements: [doc/performance.md](doc/performance.md).
+The original threaded DD solver can take a different number of iterations from run to run, so its times are context rather than a like-for-like speed comparison. The SIMD builds matched the OpenMP reference's final-state digests. This table predates later optimisations; it is not a measurement of today's `main`.
 
-The table was measured before the step-length eigenvalues were threaded; that change gains a
-further 1.03–1.29× on full solves at 4 threads
-([measurements](doc/performance.md#threaded-step-length-eigenvalues)). The register tiles in the
-Cholesky update gain another 1.05–1.06× on theta3 and theta4
-([measurements](doc/performance.md#register-tiles-in-the-cholesky-update)).
+**Later full-solve check.** On the 763-variable NPA instance (i9-13900K, eight threads), the solver on `4dd904c` took **0.534 s**, versus **0.563 s** on `d9543dd` (5.3% less time). Both builds reached `pdOPT` in 35 iterations with the same final-state digest. Times exclude model generation; this comparison is separate from the SDPLIB table.
+
+[Benchmark setup and full tables](doc/performance.md) · [NPA measurements and per-change tests](doc/benchmark-history.md)
 
 ## Reproducibility
 
