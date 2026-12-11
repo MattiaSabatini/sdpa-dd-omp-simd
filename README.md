@@ -164,6 +164,39 @@ order is exactly that of sdpa-dd-omp; the parts threaded beyond it never split a
 
 ## Results
 
+### Additional gains on the QRNG workstation (2026-12-11)
+
+Compared with `ea5ab87`, the solver groups independent SIMD F3 entries by sparse
+length, packs Cholesky update coefficients in four-column panels, and uses the
+existing double-double SIMD subtraction kernel in forward substitution. Each
+output element accumulates its terms in the same order as before.
+
+On a 763-variable NPA instance (blocks `-40, 83`), both builds reached
+`pdOPT` in 35 iterations with final-state digest `4f603b2b99054436`.
+Times below are solver process wall times with the SDP input already generated.
+
+| OpenMP threads | Baseline `ea5ab87` | Updated solver | Time saved |
+|---:|---:|---:|---:|
+| 1 | 2.823 s | 2.614 s | 7.4% |
+| 4 | 0.934 s | 0.867 s | 7.2% |
+| 8 | 0.613 s | 0.569 s | 7.2% |
+| 16 | 0.732 s | 0.700 s | 4.5% |
+
+Both binaries used GCC 9.4 and the FMA build on an Intel Core i9-13900K.
+Each cell is the median of four alternating pairs after one warm-up pair.
+Runs used one thread per performance core up to eight, adding eight efficiency
+cores for the 16-thread measurement. Eight threads gave the shortest NPA time.
+
+Across 15 inputs (the 13 reproducibility cases, NPA and `theta3`) and four
+thread counts, all 60 comparisons matched on final-state digest, iteration
+count, phase, printed objectives and feasibility errors. Speed varied by input:
+at one thread, 10 cases had a lower median and five had a higher median
+(0.24–0.42% slower). Four pairs give limited resolution for these small
+differences. See the [complete timing table](bench/repro/results/qrng-scaling.tsv)
+for both medians and the number of pairs won by the updated solver.
+
+### Earlier SDPLIB benchmarks
+
 Full solves at 4 threads, median of 3 interleaved runs, Intel Core i7-1065G7 (AVX-512). The AVX2
 rows are the same binary with `SDPA_SIMD=2`, which is what a CPU without AVX-512 runs:
 
