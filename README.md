@@ -195,6 +195,32 @@ at one thread, 10 cases had a lower median and five had a higher median
 differences. See the [complete timing table](bench/repro/results/qrng-scaling.tsv)
 for both medians and the number of pairs won by the updated solver.
 
+### Partial row tiles in the Cholesky update
+
+The tiled AVX2 update now handles its final one to three rows in the same
+OpenMP loop as full tiles. Unused lanes repeat a valid row; only real rows
+are written back. The per-element reduction order is unchanged.
+
+On QRNG (i9-13900K, GCC 9.4, FMA, pinned P-cores), the 763-variable NPA
+solve took the following median wall times against `d9543dd`. Five
+alternating pairs followed one warm-up pair; times exclude model generation.
+
+| Threads | Previous | Row-tail update | Time saved |
+|---:|---:|---:|---:|
+| 1 | 2.613 s | 2.551 s | 2.4% |
+| 2 | 1.463 s | 1.412 s | 3.5% |
+| 4 | 0.862 s | 0.837 s | 2.9% |
+| 8 | 0.563 s | 0.534 s | 5.3% |
+
+Both binaries reached `pdOPT` in 35 iterations, with identical objectives,
+feasibility errors and final-state digest `4f603b2b99054436`. The updated
+binary won all 20 pairs. At eight threads the six-iteration theta3 and theta4
+runs took 5.3% and 4.7% less time. On arch0, control4 and gpp100 differences
+were small and not consistently favourable. See the [complete paired
+medians](bench/repro/results/qrng-row-tail.tsv); negative changes mean less
+time. All 13 reproducibility fixtures matched their reference digests. The
+new kernel regression checks both DD words and column padding.
+
 ### Earlier SDPLIB benchmarks
 
 Full solves at 4 threads, median of 3 interleaved runs, Intel Core i7-1065G7 (AVX-512). The AVX2
