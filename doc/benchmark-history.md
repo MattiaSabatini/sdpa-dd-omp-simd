@@ -58,3 +58,32 @@ were small and not consistently favourable. See the [complete paired
 medians](../bench/repro/results/qrng-row-tail.tsv); negative changes mean less
 time. All 13 reproducibility fixtures matched their reference digests. The
 new kernel regression checks both DD words and column padding.
+
+### Four-column DD backward substitution
+
+The AVX2/FMA kernel updates four column sums in a transposed lower-triangular
+solve (`Rtrsv`). Each lane processes the same terms in descending order as
+the scalar loop. Terms within a group and the diagonal divisions remain
+scalar. The original loop remains in use for sizes below 64, non-unit
+strides, and when SIMD is disabled or unavailable.
+
+Against `35e6655` on the 763-variable NPA instance, using GCC 9.4 and the
+FMA build on an i9-13900K, the following process wall times exclude model
+generation. Threads were pinned to separate performance cores. Eight
+alternating pairs followed one warm-up pair; the new kernel won all pairs.
+
+| Threads | Previous median | Updated median | Median paired saving |
+|---:|---:|---:|---:|
+| 1 | 2.560 s | 2.526 s | 1.4% |
+| 2 | 1.423 s | 1.386 s | 2.5% |
+| 4 | 0.836 s | 0.794 s | 5.5% |
+| 8 | 0.538 s | 0.496 s | 8.0% |
+
+Both builds reached `pdOPT` in 35 iterations with identical objectives,
+feasibility errors and final-state digest `4f603b2b99054436`. Six-iteration
+SDPLIB checks also matched numerically. At eight threads, paired savings
+ranged from 0.5% on `arch0` to 8.9% on `theta3`. At one thread, runs can
+be sensitive to launch order: 48 paired retests with balanced blocks and
+a 100 ms delay per invocation showed no measurable change for `control4`
+or `gpp100` (median paired changes of -0.13% and +0.07% in time).
+The scalar-reference regression checks both DD words across 192 cases.

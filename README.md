@@ -143,7 +143,7 @@ cores; more threads were slower in our tests. Optional environment variables:
 Compared with sdpa-dd-omp `ba78286`, this fork adds:
 
 - **Schur-complement assembly:** compute independent F3 entries in SIMD lanes, group them by sparse length and handle coefficients of ±1 without a general multiplication.
-- **Dense Cholesky:** pack coefficients for tiled matrix updates, including partial row tiles, and vectorise triangular panel solves.
+- **Dense Cholesky and triangular solves:** pack coefficients for tiled matrix updates, including partial row tiles, and vectorise both forward and backward substitution.
 - **Other solver steps:** vectorise unit-stride forward substitution and compute independent step-length eigenvalues in parallel.
 - **Reproducibility:** preserve the scalar accumulation order for each result, select SIMD at run time, and compare final iterates against the OpenMP reference using `SDPA_STATE_DIGEST`.
 
@@ -161,7 +161,7 @@ The table compares **wall time for complete SDPLIB solves**, not individual kern
 
 The original threaded DD solver can take a different number of iterations from run to run, so its times are context rather than a like-for-like speed comparison. The SIMD builds matched the OpenMP reference's final-state digests. This table predates later optimisations; it is not a measurement of today's `main`.
 
-**Later full-solve check.** On the 763-variable NPA instance (i9-13900K, eight threads), the solver on `4dd904c` took **0.534 s**, versus **0.563 s** on `d9543dd` (5.3% less time). Both builds reached `pdOPT` in 35 iterations with the same final-state digest. Times exclude model generation; this comparison is separate from the SDPLIB table.
+**Later full-solve check.** On the 763-variable NPA instance (i9-13900K, eight threads), the four-column backward substitution reduced median solver time from **0.538 s to 0.496 s** versus `35e6655` (8.0% median paired saving). Both builds reached `pdOPT` in 35 iterations with the same final-state digest. Times exclude model generation; this comparison is separate from the SDPLIB table.
 
 [Benchmark setup and full tables](doc/performance.md) · [NPA measurements and per-change tests](doc/benchmark-history.md)
 
